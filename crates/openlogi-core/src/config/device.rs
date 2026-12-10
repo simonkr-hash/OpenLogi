@@ -245,6 +245,22 @@ pub struct DeviceConfig {
     /// action, never a per-direction gesture overlay.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    /// What each button does while a button bound to [`Action::GShift`] is
+    /// held. A button missing here keeps its ordinary assignment.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gshift_bindings: BTreeMap<ButtonId, Action>,
+    /// [`Self::gshift_bindings`] overlays per application, keyed like
+    /// [`Self::per_app_bindings`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_gshift: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    /// The sensor DPI while an application is in front, keyed like
+    /// [`Self::per_app_bindings`]. Other applications use [`Self::dpi`].
+    #[serde(
+        default,
+        deserialize_with = "deserialize_dpi_by_app",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub per_app_dpi: BTreeMap<String, Dpi>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
     #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
@@ -451,6 +467,9 @@ impl Default for DeviceConfig {
             bindings: BTreeMap::new(),
             disabled_gestures: BTreeMap::new(),
             per_app_bindings: BTreeMap::new(),
+            gshift_bindings: BTreeMap::new(),
+            per_app_gshift: BTreeMap::new(),
+            per_app_dpi: BTreeMap::new(),
             action_ring: ActionRingConfig::default(),
             dpi_presets: Vec::new(),
             dpi: None,
@@ -515,6 +534,23 @@ where
         .collect()
 }
 
+fn deserialize_dpi_by_app<'de, D>(deserializer: D) -> Result<BTreeMap<String, Dpi>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    BTreeMap::<String, u32>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(app, value)| {
+            let dpi = Dpi::try_from(value).map_err(|_| {
+                serde::de::Error::custom(format_args!(
+                    "DPI must fit the HID++ 16-bit range, got {value}"
+                ))
+            })?;
+            Ok((app, dpi))
+        })
+        .collect()
+}
+
 fn deserialize_optional_dpi<'de, D>(deserializer: D) -> Result<Option<Dpi>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -563,6 +599,12 @@ struct RawDeviceConfig {
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
     per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    #[serde(default, deserialize_with = "deserialize_button_map")]
+    gshift_bindings: BTreeMap<ButtonId, Action>,
+    #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
+    per_app_gshift: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    #[serde(default, deserialize_with = "deserialize_dpi_by_app")]
+    per_app_dpi: BTreeMap<String, Dpi>,
     #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
@@ -648,6 +690,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             bindings,
             disabled_gestures: raw.disabled_gestures,
             per_app_bindings: raw.per_app_bindings,
+            gshift_bindings: raw.gshift_bindings,
+            per_app_gshift: raw.per_app_gshift,
+            per_app_dpi: raw.per_app_dpi,
             action_ring: raw.action_ring,
             dpi_presets: raw.dpi_presets,
             dpi: raw.dpi,

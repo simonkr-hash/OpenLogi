@@ -94,6 +94,22 @@ pub fn button_bindings_for(
     bindings
 }
 
+/// [`button_bindings_for`] as a spy model decides what to arm by it: a button
+/// with only a G-Shift assignment must be captured too, or holding G-Shift
+/// could not change it.
+#[must_use]
+pub fn arming_bindings_for(
+    config: &Config,
+    config_key: &str,
+    app_bundle: Option<&str>,
+) -> BTreeMap<ButtonId, Binding> {
+    let mut bindings = button_bindings_for(config, Some(config_key), app_bundle);
+    for (button, action) in config.effective_gshift(config_key, app_bundle) {
+        bindings.insert(button, Binding::Single(action));
+    }
+    bindings
+}
+
 /// Per-direction maps for every HID++ gesture source (DPI/ModeShift, the
 /// dedicated gesture button, and the MX Master 4 haptic panel) in gesture mode
 /// on `config_key`, with `app_bundle`'s single-action overrides applied,
@@ -180,6 +196,23 @@ mod tests {
     use crate::binding::{LongPressBinding, default_gesture_binding};
 
     use super::*;
+
+    #[test]
+    fn a_button_with_only_a_gshift_assignment_is_armed() {
+        let mut config = Config::default();
+        config.set_gshift_binding("04099", None, ButtonId::Back, Some(Action::Copy));
+        let model = spy_model_for_device(&config, "04099").expect("a spy model");
+        assert!(
+            !model
+                .armed_buttons(&button_bindings_for(&config, Some("04099"), None))
+                .contains(&ButtonId::Back)
+        );
+        assert!(
+            model
+                .armed_buttons(&arming_bindings_for(&config, "04099", None))
+                .contains(&ButtonId::Back)
+        );
+    }
 
     #[test]
     fn g502_x_plus_seeds_spy_buttons_and_mx_does_not() {

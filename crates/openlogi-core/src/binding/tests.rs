@@ -393,6 +393,10 @@ fn all_catalog_variants_roundtrip_toml() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flat list of every persisted variant name"
+)]
 fn persisted_action_variant_names_are_stable() {
     let mut actions = Action::catalog();
     actions.extend([
@@ -418,6 +422,9 @@ fn persisted_action_variant_names_are_stable() {
                 .parse()
                 .unwrap_or_else(|error| panic!("valid shortcut failed: {error}")),
         ),
+        Action::ToggleShortcut("W".parse().expect("valid shortcut")),
+        Action::RepeatShortcut("1".parse().expect("valid shortcut")),
+        Action::GShift,
     ]);
     let mut actual: Vec<String> = actions
         .into_iter()
@@ -445,6 +452,7 @@ fn persisted_action_variant_names_are_stable() {
         "Cut",
         "CycleDpiPresets",
         "Find",
+        "GShift",
         "HorizontalScrollLeft",
         "HorizontalScrollRight",
         "HoldShortcut",
@@ -470,6 +478,7 @@ fn persisted_action_variant_names_are_stable() {
         "Redo",
         "ReloadPage",
         "ReopenTab",
+        "RepeatShortcut",
         "RightClick",
         "RunAppleScript",
         "RunShellCommand",
@@ -484,6 +493,7 @@ fn persisted_action_variant_names_are_stable() {
         "Sleep",
         "TapKeyHoldingModifiers",
         "TogglePrecisionMode",
+        "ToggleShortcut",
         "ToggleSmartShift",
         "TypeText",
         "Undo",

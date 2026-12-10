@@ -531,8 +531,18 @@ impl Running {
     /// Publish one foreground-app change and cancel button lifecycles whose
     /// bindings were resolved against the previous app profile.
     async fn apply_foreground(&self, app: ForegroundUpdate) {
-        if self.orchestrator.lock().await.set_current_app(app) {
+        let (rebound, switched) = {
+            let mut orchestrator = self.orchestrator.lock().await;
+            let previous = orchestrator.current_app().map(str::to_owned);
+            let rebound = orchestrator.set_current_app(app);
+            (rebound, orchestrator.current_app() != previous.as_deref())
+        };
+        if rebound {
             self.inputs.dispatcher.cancel_all_buttons();
+        }
+        // A chord toggled on in one application must not stay down in the next.
+        if switched {
+            self.inputs.dispatcher.release_toggled_shortcuts();
         }
     }
 

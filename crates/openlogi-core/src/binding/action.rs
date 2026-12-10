@@ -219,6 +219,16 @@ pub enum Action {
     /// returns to the sensor's default DPI. A DPI LED (HID++ `0x1300`) is
     /// lit while the mode is on. Does nothing on other devices.
     TogglePrecisionMode,
+    /// Hold the chord down on one press and let go of it on the next. The
+    /// agent also lets go when another application comes to the front, so a
+    /// key never stays down in a window that did not ask for it.
+    ToggleShortcut(KeyCombo),
+    /// Tap the chord again and again for as long as the button is held.
+    RepeatShortcut(KeyCombo),
+    /// While the button is held, the mouse's other buttons run their G-Shift
+    /// assignment
+    /// ([`DeviceConfig::gshift_bindings`](crate::config::DeviceConfig::gshift_bindings)).
+    GShift,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -328,6 +338,7 @@ macro_rules! for_each_unit_action {
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
             ToggleSmartShift "Toggle SmartShift" "pointer.toggle_smartshift" Dpi Refresh,
             TogglePrecisionMode "Precision Mode" "pointer.precision_mode" Dpi Gauge,
+            GShift "G-Shift" "actions.gshift" Mouse Layers not_pickable,
             // Scroll
             ScrollUp "Scroll Up" "actions.scroll_up" Scroll ArrowUp,
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,
@@ -362,6 +373,8 @@ macro_rules! derive_action_core {
                     Action::Workflow(steps) => format!("Workflow ({} steps)", steps.len()),
                     Action::OpenApplication(target) => format!("Open {}", target.display_name()),
                     Action::HoldShortcut(combo) => format!("Hold {}", combo.rendered_label()),
+                    Action::ToggleShortcut(combo) => format!("Toggle {}", combo.rendered_label()),
+                    Action::RepeatShortcut(combo) => format!("Repeat {}", combo.rendered_label()),
                     Action::TapKeyHoldingModifiers(combo) => match combo.rendered_modifiers() {
                         Some(modifiers) => {
                             format!("Hold {modifiers}, tap {}", combo.rendered_key())
@@ -388,7 +401,9 @@ macro_rules! derive_action_core {
                     | Action::Workflow(_)
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
-                    | Action::TapKeyHoldingModifiers(_) => None,
+                    | Action::TapKeyHoldingModifiers(_)
+                    | Action::ToggleShortcut(_)
+                    | Action::RepeatShortcut(_) => None,
                 }
             }
 
@@ -418,7 +433,9 @@ macro_rules! derive_action_core {
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
                     | Action::HoldShortcut(_)
-                    | Action::TapKeyHoldingModifiers(_) => Category::Editing,
+                    | Action::TapKeyHoldingModifiers(_)
+                    | Action::ToggleShortcut(_)
+                    | Action::RepeatShortcut(_) => Category::Editing,
                     Action::SetDpiPreset(_) => Category::Dpi,
                     Action::OpenApplication(_) => Category::System,
                 }
@@ -449,6 +466,18 @@ macro_rules! derive_action_core {
 for_each_unit_action!(derive_action_core);
 
 impl Action {
+    /// Whether running this action needs the press it came from: its effect
+    /// lasts until the release, or the next press undoes it. A dispatcher
+    /// without a press runs a chord as one tap and ignores [`Action::GShift`].
+    #[must_use]
+    pub fn needs_press(&self) -> bool {
+        self.held_chord().is_some()
+            || matches!(
+                self,
+                Self::ToggleShortcut(_) | Self::RepeatShortcut(_) | Self::GShift
+            )
+    }
+
     /// The chord whose output must remain down until the originating press
     /// ends, together with which of its keys stay down. `None` for an
     /// instantaneous action.

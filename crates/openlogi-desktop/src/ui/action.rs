@@ -17,6 +17,12 @@ pub(crate) fn localized_action_label(action: &Action) -> SharedString {
         Action::HoldShortcut(combo) => {
             tr!("actions.hold_shortcut", chord => combo.display_label())
         }
+        Action::ToggleShortcut(combo) => {
+            tr!("actions.toggle_shortcut", chord => combo.display_label())
+        }
+        Action::RepeatShortcut(combo) => {
+            tr!("actions.repeat_shortcut", chord => combo.display_label())
+        }
         Action::TapKeyHoldingModifiers(combo) => match combo.rendered_modifiers() {
             Some(modifiers) => tr!(
                 "actions.hold_modifiers_tap_key",

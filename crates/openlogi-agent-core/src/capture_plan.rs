@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection, default_binding};
 use openlogi_core::bindings::{
-    button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for, spy_model_for_device,
+    arming_bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
+    spy_model_for_device,
 };
 use openlogi_core::config::{Config, ThumbwheelSensitivity};
 use openlogi_core::device_order::PhysicalDeviceKey;
@@ -55,6 +56,8 @@ pub struct DispatchPlan {
     pub config_key: String,
     /// Per-button immediate or threshold bindings for this device (per-app effective).
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// What the buttons do while a G-Shift button is held (per-app effective).
+    pub gshift_bindings: BTreeMap<ButtonId, Binding>,
     /// Per-direction map for each HID++ gesture source (the dedicated gesture
     /// button, the MX Master 4 haptic panel) in gesture mode on this device,
     /// keyed by the button its captured swipes dispatch as; empty when none
@@ -208,7 +211,24 @@ pub(crate) fn hidpp_side_gesture_maps_for(
         .collect()
 }
 
+/// The G-Shift layer as press bindings.
+pub(crate) fn gshift_bindings_for(
+    config: &Config,
+    config_key: &str,
+    app: Option<&str>,
+) -> BTreeMap<ButtonId, Binding> {
+    config
+        .effective_gshift(config_key, app)
+        .into_iter()
+        .map(|(button, action)| (button, Binding::Single(action)))
+        .collect()
+}
+
 /// Build one device's plan from the config (per-app effective for `app`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one capture spec assembled field by field"
+)]
 #[must_use]
 pub fn plan_for_device(
     config: &Config,
@@ -233,7 +253,7 @@ pub fn plan_for_device(
     // any remapped side buttons) through Host mode instead of `0x1b04`.
     let spy_model = spy_model_for_device(config, config_key);
     let spy_buttons = spy_model
-        .map(|model| model.armed_buttons(&bindings))
+        .map(|model| model.armed_buttons(&arming_bindings_for(config, config_key, app)))
         .unwrap_or_default();
     let spy_model_key = spy_model
         .filter(|_| !spy_buttons.is_empty())
@@ -343,6 +363,7 @@ pub fn plan_for_device(
         dispatch: DispatchPlan {
             config_key: config_key.to_owned(),
             bindings,
+            gshift_bindings: gshift_bindings_for(config, config_key, app),
             gesture_bindings,
             side_gesture_bindings,
             thumbwheel_sensitivity,

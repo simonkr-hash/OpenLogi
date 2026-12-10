@@ -87,7 +87,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::PrevTab => "action-icons/chevron-left.svg",
         Action::ReloadPage => "action-icons/rotate-cw.svg",
         Action::MissionControl | Action::ShowActionsRing => "action-icons/layout-grid.svg",
-        Action::AppExpose => "action-icons/layers.svg",
+        Action::AppExpose | Action::GShift => "action-icons/layers.svg",
         Action::PreviousDesktop => "action-icons/square-arrow-left.svg",
         Action::NextDesktop => "action-icons/square-arrow-right.svg",
         Action::ShowDesktop => "action-icons/monitor.svg",
@@ -112,6 +112,8 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::CustomShortcut(_)
         | Action::HoldShortcut(_)
         | Action::TapKeyHoldingModifiers(_)
+        | Action::ToggleShortcut(_)
+        | Action::RepeatShortcut(_)
         | Action::TypeText(_) => "action-icons/keyboard.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
     }

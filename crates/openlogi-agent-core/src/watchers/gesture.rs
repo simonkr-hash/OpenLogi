@@ -248,6 +248,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
     let DispatchPlan {
         config_key,
         bindings,
+        gshift_bindings,
         gesture_bindings,
         side_gesture_bindings,
         thumbwheel_sensitivity,
@@ -256,6 +257,7 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
     } = a;
     *config_key == b.config_key
         && *bindings == b.bindings
+        && *gshift_bindings == b.gshift_bindings
         && *gesture_bindings == b.gesture_bindings
         && *side_gesture_bindings == b.side_gesture_bindings
         && *thumbwheel_sensitivity == b.thumbwheel_sensitivity

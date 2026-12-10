@@ -318,7 +318,9 @@ macro_rules! derive_action_icon {
                     | Action::TypeText(_)
                     | Action::Workflow(_)
                     | Action::HoldShortcut(_)
-                    | Action::TapKeyHoldingModifiers(_) => Self::Keyboard,
+                    | Action::TapKeyHoldingModifiers(_)
+                    | Action::ToggleShortcut(_)
+                    | Action::RepeatShortcut(_) => Self::Keyboard,
                     Action::RunAppleScript(_) | Action::RunShellCommand(_) => Self::Terminal,
                     Action::OpenApplication(_) => Self::Applications,
                 }

@@ -178,6 +178,8 @@ pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &str)
     let after = config.devices.get(key).unwrap_or(&empty);
     before.bindings != after.bindings
         || before.per_app_bindings != after.per_app_bindings
+        || before.gshift_bindings != after.gshift_bindings
+        || before.per_app_gshift != after.per_app_gshift
         || before.action_ring != after.action_ring
 }
 

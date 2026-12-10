@@ -157,7 +157,8 @@ pub use succession::Identity;
 /// v43: `ButtonId` gained the G502 X Plus spy extras (`DpiShift`, `DpiUp`,
 ///      `DpiDown`, `ProfileCycle`). Capabilities still treat `0x8110` as
 ///      buttons without a new field.
-pub const PROTOCOL_VERSION: u32 = 43;
+/// v44: `Action::{ToggleShortcut, RepeatShortcut, GShift}` appended.
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

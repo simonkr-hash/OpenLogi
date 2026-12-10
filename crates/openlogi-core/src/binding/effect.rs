@@ -274,6 +274,7 @@ impl Action {
             | Action::ToggleSmartShift
             | Action::TogglePrecisionMode
             | Action::ShowActionsRing
+            | Action::GShift
             | Action::OpenApplication(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
@@ -282,9 +283,10 @@ impl Action {
             Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
 
             Action::CustomShortcut(combo) => Effect::Key(combo),
-            Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
-                Effect::HeldKey(combo)
-            }
+            Action::HoldShortcut(combo)
+            | Action::TapKeyHoldingModifiers(combo)
+            | Action::ToggleShortcut(combo)
+            | Action::RepeatShortcut(combo) => Effect::HeldKey(combo),
 
             Action::TypeText(text) => Effect::Text(text),
             Action::RunAppleScript(src) => Effect::Script(Script::AppleScript(src)),

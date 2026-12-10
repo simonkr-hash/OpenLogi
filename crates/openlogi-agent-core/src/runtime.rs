@@ -12,10 +12,11 @@ pub mod scroll;
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use openlogi_core::binding::{Action, Binding, ButtonId};
+use openlogi_core::binding::{Action, Binding, ButtonId, HeldKeys, KeyCombo};
 use openlogi_hid::DeviceRoute;
 use tracing::{debug, info, warn};
 
@@ -96,22 +97,119 @@ impl ActionDispatchTarget {
 /// RAII path.
 #[derive(Default)]
 struct HeldShortcuts {
-    by_press: HashMap<PressToken, openlogi_inject::HeldChord>,
+    by_press: HashMap<PressToken, HeldOutput>,
+    toggled: ToggledShortcuts,
+    gshift: GShiftHolds,
+}
+
+/// Chords a [`Action::ToggleShortcut`] press holds down until the next press.
+/// They outlive their press, so the runtime lets go of them on shutdown and
+/// when another application comes to the front.
+type ToggledShortcuts = Arc<Mutex<HashMap<KeyCombo, openlogi_inject::HeldChord>>>;
+
+fn release_toggled(toggled: &ToggledShortcuts) {
+    let held = std::mem::take(&mut *toggled.lock().unwrap_or_else(PoisonError::into_inner));
+    drop(held);
+}
+
+/// How many presses hold [`Action::GShift`] right now.
+type GShiftHolds = Arc<AtomicUsize>;
+
+/// What one press keeps up until it ends.
+enum HeldOutput {
+    Chord(openlogi_inject::HeldChord),
+    #[expect(dead_code, reason = "held for its Drop, which stops the taps")]
+    Repeat(RepeatingShortcut),
+    #[expect(dead_code, reason = "held for its Drop, which ends the layer")]
+    GShift(GShiftHold),
+}
+
+struct GShiftHold(GShiftHolds);
+
+impl GShiftHold {
+    fn start(holds: &GShiftHolds) -> Self {
+        holds.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(holds))
+    }
+}
+
+impl Drop for GShiftHold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Time between two taps of a [`Action::RepeatShortcut`].
+const REPEAT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Taps a chord on its own thread until dropped.
+struct RepeatingShortcut {
+    stop: Option<mpsc::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RepeatingShortcut {
+    fn start(combo: &KeyCombo) -> Self {
+        let action = Action::CustomShortcut(combo.clone());
+        let (stop, stopped) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("openlogi-repeat".into())
+            .spawn(move || {
+                loop {
+                    openlogi_inject::execute(&action);
+                    if stopped.recv_timeout(REPEAT_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = &worker {
+            warn!(%error, "could not start the repeating shortcut");
+        }
+        Self {
+            stop: Some(stop),
+            worker: worker.ok(),
+        }
+    }
+}
+
+impl Drop for RepeatingShortcut {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        // No tap may follow the release, so wait for the one in progress.
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            warn!("the repeating shortcut's thread panicked");
+        }
+    }
 }
 
 impl HeldShortcuts {
     fn start(&mut self, press: &PressToken, action: &Action) -> bool {
-        let Some((combo, keys)) = action.held_chord() else {
-            return false;
+        let output = match action {
+            Action::ToggleShortcut(combo) => {
+                let mut toggled = self.toggled.lock().unwrap_or_else(PoisonError::into_inner);
+                if toggled.remove(combo).is_none() {
+                    let held = openlogi_inject::press_hold(combo, HeldKeys::WholeChord);
+                    toggled.insert(combo.clone(), held);
+                }
+                return true;
+            }
+            Action::RepeatShortcut(combo) => HeldOutput::Repeat(RepeatingShortcut::start(combo)),
+            Action::GShift => HeldOutput::GShift(GShiftHold::start(&self.gshift)),
+            _ => {
+                let Some((combo, keys)) = action.held_chord() else {
+                    return false;
+                };
+                if let Some(HeldOutput::Chord(held)) = self.by_press.get_mut(press) {
+                    held.replace(combo, keys);
+                    return true;
+                }
+                HeldOutput::Chord(openlogi_inject::press_hold(combo, keys))
+            }
         };
-        match self.by_press.entry(press.clone()) {
-            std::collections::hash_map::Entry::Occupied(mut held) => {
-                held.get_mut().replace(combo, keys);
-            }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(openlogi_inject::press_hold(combo, keys));
-            }
-        }
+        self.by_press.insert(press.clone(), output);
         true
     }
 
@@ -286,10 +384,14 @@ struct ButtonEventHandler {
 }
 
 impl ButtonEventHandler {
-    fn new(executor: ActionExecutor) -> Self {
+    fn new(executor: ActionExecutor, toggled: ToggledShortcuts, gshift: GShiftHolds) -> Self {
         Self {
             executor,
-            held: HeldShortcuts::default(),
+            held: HeldShortcuts {
+                by_press: HashMap::new(),
+                toggled,
+                gshift,
+            },
         }
     }
 
@@ -326,7 +428,7 @@ impl ButtonEventHandler {
         device_key: Option<&str>,
         target: ActionDispatchTarget,
     ) {
-        if action.held_chord().is_some() && target.resolve(action).is_none() {
+        if action.needs_press() && target.resolve(action).is_none() {
             return;
         }
         if !self.held.start(press, action) {
@@ -341,6 +443,8 @@ impl ButtonEventHandler {
 pub struct ActionDispatcher {
     executor: ActionExecutor,
     buttons: ButtonInputHandle,
+    toggled: ToggledShortcuts,
+    gshift: GShiftHolds,
 }
 
 /// Unique owner of the button worker plus its cloneable action dispatcher.
@@ -366,13 +470,18 @@ impl ActionRuntime {
             access,
             action_ring,
         };
-        let mut button_handler = ButtonEventHandler::new(executor.clone());
+        let toggled = ToggledShortcuts::default();
+        let gshift = GShiftHolds::default();
+        let mut button_handler =
+            ButtonEventHandler::new(executor.clone(), Arc::clone(&toggled), Arc::clone(&gshift));
         let buttons = ButtonRuntimeOwner::spawn(move |event| button_handler.handle(event))?;
         let input = buttons.input();
         Ok(Self {
             dispatcher: ActionDispatcher {
                 executor,
                 buttons: input,
+                toggled,
+                gshift,
             },
             buttons,
         })
@@ -387,10 +496,21 @@ impl ActionRuntime {
     /// Reject new button input, emit terminal cancellation, and join the worker.
     pub fn shutdown(&mut self) {
         let _ = self.buttons.shutdown();
+        self.dispatcher.release_toggled_shortcuts();
     }
 }
 
 impl ActionDispatcher {
+    /// Let go of every chord a toggle press holds down.
+    pub fn release_toggled_shortcuts(&self) {
+        release_toggled(&self.toggled);
+    }
+
+    /// Whether a button bound to [`Action::GShift`] is held.
+    pub(crate) fn gshift_held(&self) -> bool {
+        self.gshift.load(Ordering::Acquire) > 0
+    }
+
     /// Route one action without blocking the input callback.
     pub fn dispatch(&self, action: &Action, device_key: Option<&str>) {
         self.executor.dispatch(action, device_key);
@@ -686,6 +806,21 @@ mod tests {
     use super::*;
 
     static BROWSER_NAV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn gshift_lasts_until_every_press_holding_it_ends() {
+        let mut held = HeldShortcuts::default();
+        let holds = Arc::clone(&held.gshift);
+        let first = PressToken::hook_for_test(1, ButtonId::Back);
+        let second = PressToken::hook_for_test(2, ButtonId::Forward);
+        assert!(held.start(&first, &Action::GShift));
+        assert!(held.start(&second, &Action::GShift));
+        held.end(&first);
+        assert_eq!(holds.load(Ordering::Acquire), 1);
+        // A cancelled press ends the same way, and so does the worker's exit.
+        drop(held);
+        assert_eq!(holds.load(Ordering::Acquire), 0);
+    }
 
     fn executor_with(pointer_speeds: Arc<PointerSpeeds>) -> ActionExecutor {
         let (_signal, device_io) = openlogi_hid::device_io_channel();

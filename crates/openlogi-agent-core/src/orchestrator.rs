@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Binding, ButtonId};
-use openlogi_core::bindings::{button_bindings_for, oshook_gestures_for, spy_model_for_device};
+use openlogi_core::bindings::{
+    arming_bindings_for, button_bindings_for, oshook_gestures_for, spy_model_for_device,
+};
 use openlogi_core::config::{
     AppSettings, Config, ConfigRevision, LightSettings, MouseProfileTarget, canonical_device_key,
 };
@@ -783,7 +785,8 @@ impl Orchestrator {
         if let Some(key) = key
             && let Some(model) = spy_model_for_device(&self.config, key)
         {
-            for button in model.armed_buttons(&bindings) {
+            let arming = arming_bindings_for(&self.config, key, app);
+            for button in model.armed_buttons(&arming) {
                 if button.is_os_hook_button() {
                     // Spy suppresses the firmware HID report; a leftover
                     // hook binding would double-dispatch if one leaked.
@@ -795,6 +798,9 @@ impl Orchestrator {
         HookMaps {
             bindings,
             gestures,
+            gshift: key.map_or_else(BTreeMap::new, |key| {
+                crate::capture_plan::gshift_bindings_for(&self.config, key, app)
+            }),
             pointer_target,
             selected_device: key.map(str::to_owned),
             ..HookMaps::default()
@@ -1409,7 +1415,16 @@ impl Orchestrator {
         let key = &dev.config_key;
         let route_key = stable_id(dev).route_key();
         let device = self.config.devices.get(key.as_str());
-        let saved = saved_speed(&self.config, dev);
+        // A mouse that wakes up inside an application with its own DPI gets
+        // that one back, not the DPI of the desktop.
+        let app_dpi = self
+            .current_app
+            .as_deref()
+            .and_then(|app| self.config.app_dpi(key, app));
+        let saved = match (saved_speed(&self.config, dev), app_dpi) {
+            (Some(SavedSpeed::Dpi(_)), Some(dpi)) => Some(SavedSpeed::Dpi(Some(dpi))),
+            (saved, _) => saved,
+        };
         let speed_write =
             saved.and_then(|saved| self.shared.pointer_speeds.reapply(key, &route, saved));
         // A DPI mouse gets its DPI from `speed_write`, numbered with the
@@ -1762,6 +1777,7 @@ impl Orchestrator {
             return false;
         }
         let previous = std::mem::replace(&mut self.current_app, id);
+        self.apply_app_dpi(previous.as_deref());
         self.publish_hook_maps(self.hook_maps_for(self.current_key()));
         // Capture plans are app-scoped (per-app binding overlays); republish
         // them with the keyboard's effective bindings.
@@ -1778,6 +1794,35 @@ impl Orchestrator {
             })
         };
         overridden(previous.as_deref()) || overridden(self.current_app.as_deref())
+    }
+
+    /// The application in front, as the profiles key it.
+    #[must_use]
+    pub fn current_app(&self) -> Option<&str> {
+        self.current_app.as_deref()
+    }
+
+    /// Write the DPI the application in front asks for to every mouse whose
+    /// DPI differs from what `previous` asked for. Leaving such an application
+    /// returns the mouse to its own DPI, when one is saved.
+    fn apply_app_dpi(&self, previous: Option<&str>) {
+        let app_dpi =
+            |key: &str, app: Option<&str>| app.and_then(|app| self.config.app_dpi(key, app));
+        for dev in self
+            .devices
+            .iter()
+            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.capabilities.is_some_and(|caps| caps.pointer))
+        {
+            let wanted = app_dpi(&dev.config_key, self.current_app.as_deref());
+            if wanted == app_dpi(&dev.config_key, previous) {
+                continue;
+            }
+            let dpi = wanted.or_else(|| configured_dpi(&self.config, dev));
+            if let (Some(dpi), Some(route)) = (dpi, dev.route.as_ref()) {
+                self.write_pointer_speed(self.shared.pointer_speeds.preset_write(route, dpi));
+            }
+        }
     }
 
     /// Publish a pointer-window change separately from keyboard focus. The

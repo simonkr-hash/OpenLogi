@@ -291,9 +291,15 @@ impl InputDispatcher {
         // A raw-XY gesture source owns its click/swipe map; its physical
         // lifecycle is still tracked, but it must not also fire the
         // single-action projection on down.
-        let is_gesture = plan.gesture_bindings.contains_key(&button)
-            || plan.side_gesture_bindings.contains_key(&button);
-        let binding = (!is_gesture).then(|| plan.bindings.get(&button)).flatten();
+        let shifted = plan
+            .gshift_bindings
+            .get(&button)
+            .filter(|_| self.outputs.actions.gshift_held());
+        let is_gesture = shifted.is_none()
+            && (plan.gesture_bindings.contains_key(&button)
+                || plan.side_gesture_bindings.contains_key(&button));
+        let binding =
+            shifted.or_else(|| (!is_gesture).then(|| plan.bindings.get(&button)).flatten());
         let tracks_hold = is_gesture || binding.is_some_and(Binding::is_wheel_hold);
         if binding.is_some_and(Binding::has_configured_action) || is_gesture {
             if let Some(binding) = binding {
@@ -312,7 +318,9 @@ impl InputDispatcher {
                     self.held_presses.end(session, button);
                 }
             }
-        } else if let Some(kind) = spy_native_kind(button, true) {
+        } else if shifted.is_none()
+            && let Some(kind) = spy_native_kind(button, true)
+        {
             // Host mode suppressed the firmware mapping, so an unbound DPI
             // key would be dead without this.
             debug!(key, ?button, "unbound spy button → software DPI");

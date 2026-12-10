@@ -35,6 +35,8 @@ pub struct HookMaps {
     /// gesture mode), so a hold+swipe resolves to a bound action. HID++
     /// gesture sources use the gesture watcher's separate map instead.
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// What the OS-hook buttons do while a G-Shift button is held.
+    pub gshift: BTreeMap<ButtonId, Binding>,
     /// The pointer identity that selected this snapshot, or focused policy.
     pub(crate) pointer_target: Option<openlogi_hook::PointerTarget>,
     /// Device whose binding maps this snapshot contains.
@@ -253,9 +255,10 @@ fn handle_button(
     // event while a config rebuild holds the write lock. Fail open if unavailable.
     let (binding, is_gesture, pointer_target) =
         hooks.try_read().map_or((None, false, None), |maps| {
+            let shifted = maps.gshift.get(&id).filter(|_| dispatcher.gshift_held());
             (
-                maps.bindings.get(&id).cloned(),
-                maps.gestures.contains_key(&id),
+                shifted.or_else(|| maps.bindings.get(&id)).cloned(),
+                shifted.is_none() && maps.gestures.contains_key(&id),
                 maps.pointer_target,
             )
         });
@@ -423,7 +426,7 @@ fn handle_key(
 
     info!(keycode, action = %action.label(), "key → executing bound action");
     let action_target = capture_target();
-    let queued = if action.held_chord().is_some() {
+    let queued = if action.needs_press() {
         let queued = dispatcher.try_hook_key_down(keycode, &action, action_target);
         if queued {
             HELD_KEYS.with_borrow_mut(|keys| {
