@@ -269,6 +269,154 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
 /// reading is still 0% or absent with no level (cold start, no cached
 /// pre-charge value). A non-zero charge, a real 0% while discharging, or a
 /// level-only reading keeps something to show.
+/// A G502 wears its own layout: every page draws at the smallest and the usual
+/// window, the controls keep their width, and a button is bound without opening
+/// a picker first — on the primary layer and, separately, on the G-Shift layer.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk through every page of one window"
+)]
+#[gpui::test]
+fn the_g502_pages_draw_and_bind(cx: &mut gpui::TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{AppContext as _, Modifiers, px, size};
+    use gpui_component::Root;
+    use openlogi_core::binding::{Action, ButtonId};
+
+    use super::AppView;
+    use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
+    use crate::state::tests::direct_inventory;
+    use crate::state::{AgentLink, AppState, Sources};
+    use openlogi_ipc::{AgentStatus, InventoryHealth, PROTOCOL_VERSION};
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let resolver = AssetResolver::new();
+        let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        let mouse = &mut inventory.paired[0];
+        let model = mouse.model_info.as_mut().expect("a probed mouse");
+        model.model_ids = [0x4099, 0xc095, 0];
+        model.extended_model_id = 0;
+        mouse.capabilities.as_mut().expect("measured").lighting = true;
+        let state = cx.new(|_| {
+            let mut state = AppState::new(Sources {
+                inventories: &[inventory],
+                ..Sources::in_memory(
+                    openlogi_core::config::Config::ephemeral(),
+                    &resolver,
+                    commands,
+                )
+            });
+            let _ = state.set_agent_link(AgentLink::Ready(AgentStatus {
+                accessibility_granted: true,
+                hook_installed: true,
+                launch_at_login: false,
+                inventory: InventoryHealth::Ready,
+                protocol_version: PROTOCOL_VERSION,
+                agent_version: "g502-test".to_string(),
+                input_monitoring_granted: true,
+                hid_open_failures: false,
+                secure_input: openlogi_ipc::SecureInput::Off,
+                virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
+            }));
+            // A profile, so the per-app DPI card has a row.
+            let _ = state.set_editing_app(Some("exe:wow.exe".into()));
+            let _ = state.commit_binding(ButtonId::Back, Action::Undo);
+            let _ = state.set_editing_app(None);
+            state
+        });
+        AppState::set_global(state, cx);
+    });
+    let hosted = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&hosted);
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| AppView::new(window, cx));
+        *slot.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_view = hosted.borrow_mut().take().expect("the hosted view");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    app_view.update(cx, |view, cx| {
+        assert!(
+            matches!(view.route, super::Route::Device { .. }),
+            "the window starts on the G502"
+        );
+        view.go_home(cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    app_view.update(cx, |view, _| {
+        assert_eq!(view.route, super::Route::Home, "and going back stays back");
+    });
+    let tabs = cx.update(|_, cx| {
+        let record = AppState::try_read(cx).expect("state").devices()[0].clone();
+        assert!(super::detail::is_g502(&record));
+        let key = record.record_key().clone();
+        app_view.update(cx, |view, cx| view.open_device(key, cx));
+        DetailTab::tabs_for(&record)
+    });
+    for (width, height) in [(720., 680.), (1280., 820.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for tab in &tabs {
+            cx.update(|window, cx| {
+                app_view.update(cx, |view, cx| {
+                    view.active_tab = *tab;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            if matches!(tab, DetailTab::Pointer | DetailTab::Lighting) {
+                let panel = cx.debug_bounds("g502-panel").expect("the control panel");
+                assert_eq!(panel.size.width, px(440.), "{tab:?} at {width}");
+                assert!(panel.size.height > px(400.), "{tab:?} at {width}");
+            }
+        }
+    }
+    cx.update(|window, cx| {
+        app_view.update(cx, |view, cx| {
+            view.active_tab = DetailTab::Pointer;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    let mouse = cx.debug_bounds("g502-stage").expect("the mouse");
+    assert!(mouse.size.width > px(500.));
+
+    cx.update(|window, cx| {
+        app_view.update(cx, |view, cx| {
+            view.active_tab = DetailTab::Buttons;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    let mut click = |selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    click("label-card-Button(DpiUp)");
+    click("choice-GShift");
+    click("layer-gshift");
+    click("label-card-Button(Forward)");
+    click("choice-MiddleClick");
+    cx.update(|window, cx| {
+        let state = AppState::try_read(cx).expect("state");
+        let primary = state.button_bindings();
+        assert_eq!(primary.get(&ButtonId::DpiUp), Some(&Action::GShift));
+        assert_ne!(primary.get(&ButtonId::Forward), Some(&Action::MiddleClick));
+        assert_eq!(
+            state.gshift_bindings().get(&ButtonId::Forward),
+            Some(&Action::MiddleClick)
+        );
+        window.remove_window();
+    });
+    cx.run_until_parked();
+}
+
 #[test]
 fn charging_without_reading_suppresses_percentage() {
     let b = |percentage, status| BatteryInfo {

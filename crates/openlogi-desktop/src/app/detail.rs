@@ -44,6 +44,9 @@ use crate::ui::theme::{
 
 mod backlight;
 mod easy_switch;
+mod g502;
+
+pub(super) use g502::is_g502;
 
 /// The preview plus the card's padding and its 1 px border. The border stays
 /// one pixel at every interface scale, so keep a little slack for it below 100 %.
@@ -88,6 +91,11 @@ pub(super) fn detail_header(
                 .child(name),
         )
         .child(div().flex_1())
+        .children(
+            record
+                .filter(|record| is_g502(record))
+                .and_then(|_| g502::dpi_pill(cx)),
+        )
         .children(battery)
         .when_some(online, |this, online| this.child(status_badge(online, pal)))
 }
@@ -121,7 +129,18 @@ pub(super) fn detail_content(
     let online = AppState::try_read(cx)
         .and_then(AppState::current_record)
         .is_some_and(|record| record.online);
+    let g502 = AppState::try_read(cx)
+        .and_then(AppState::current_record)
+        .is_some_and(is_g502);
     let content = match active {
+        DetailTab::Pointer if g502 => {
+            let panel =
+                pointer_tab(panels.dpi_panel, panels.smartshift_panel, cx).into_any_element();
+            g502::with_stage(panel, cx).into_any_element()
+        }
+        DetailTab::Lighting if g502 => {
+            g502::with_stage(lighting_tab(panels.lighting_panel), cx).into_any_element()
+        }
         DetailTab::Buttons => {
             buttons_tab(panels.mouse_model, profile_icons, app_catalog, cx).into_any_element()
         }
@@ -139,7 +158,11 @@ pub(super) fn detail_content(
         DetailTab::Light => light_tab(panels.light_panel, cx).into_any_element(),
         DetailTab::Device => device_tab(panels.disable_keys_panel, cx).into_any_element(),
     };
-    let navigation = detail_navigation(tabs, active, cx);
+    let navigation = if g502 {
+        g502::rail(tabs, active, cx).into_any_element()
+    } else {
+        detail_navigation(tabs, active, cx).into_any_element()
+    };
     v_flex()
         .flex_1()
         .min_h_0()
@@ -368,7 +391,8 @@ fn pointer_tab(
                     .min_w(POINTER_CARD_MIN_W)
                     .flex_1()
                     .child(scrolling_card(pal, cx)),
-            ),
+            )
+            .children(g502::app_dpi_card(cx)),
     )
 }
 

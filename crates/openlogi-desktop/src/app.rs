@@ -225,6 +225,8 @@ pub struct AppView {
     accessibility_dismissed: bool,
     /// Which section of the device-detail screen is showing.
     active_tab: DetailTab,
+    /// Whether this window already opened a G502's page by itself.
+    opened_g502: bool,
 }
 
 /// Open the dialog that says why a pairing the user asked to remove stayed —
@@ -321,6 +323,7 @@ impl AppView {
             config_issue_visible: false,
             accessibility_dismissed: false,
             active_tab: DetailTab::Buttons,
+            opened_g502: false,
         }
     }
 
@@ -352,8 +355,9 @@ impl AppView {
                         )
                         && is_current(key))
             }
-            StateEvent::DpiChanged(key)
-            | StateEvent::FnLockChanged(key)
+            // A G502's header shows its DPI on every tab.
+            StateEvent::DpiChanged(key) => !on_home && is_current(key),
+            StateEvent::FnLockChanged(key)
             | StateEvent::BacklightChanged(key)
             | StateEvent::EasySwitchChanged(key) => {
                 !on_home && self.active_tab == DetailTab::Device && is_current(key)
@@ -417,6 +421,25 @@ impl AppView {
             .and_then(AppState::current_record)
             .map_or(DetailTab::Device, DetailTab::default_for);
         cx.notify();
+    }
+
+    /// Start on the G502's page instead of the gallery: once per window, as
+    /// soon as the mouse is known, so going back to the gallery stays there.
+    fn open_g502_once(&mut self, cx: &mut Context<Self>) {
+        if self.opened_g502 || !matches!(self.route, Route::Home) {
+            return;
+        }
+        let g502 = AppState::try_read(cx).and_then(|state| {
+            state
+                .devices()
+                .iter()
+                .find(|record| detail::is_g502(record))
+                .map(DeviceRecord::record_key)
+        });
+        if let Some(record_key) = g502 {
+            self.opened_g502 = true;
+            self.open_device(record_key, cx);
+        }
     }
 
     /// Return to the device gallery. Leaves the active-device selection
@@ -637,6 +660,8 @@ impl AppView {
             .map(|state| state.read(cx))
             .is_some_and(|s| !s.devices().is_empty());
 
+        self.open_g502_once(cx);
+
         // Resolve the route. A detail route lives only while its device is
         // still the live selection; if a hot-plug dropped or reordered it (or
         // the selection fell back to another device) pop quietly back to the
@@ -653,6 +678,13 @@ impl AppView {
         }
 
         window.set_window_title(&widgets::main_window_title(show_device, cx));
+        theme::set_g502_look(
+            show_device
+                && AppState::try_read(cx)
+                    .and_then(AppState::current_record)
+                    .is_some_and(detail::is_g502),
+            cx,
+        );
 
         let (header_el, content_el) = if show_device {
             // Resolve the active section once for both the navigation rail and

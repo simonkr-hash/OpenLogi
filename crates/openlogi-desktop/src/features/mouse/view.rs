@@ -17,6 +17,7 @@ use openlogi_core::binding::{Action, ButtonId, GestureDirection};
 
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::g502::G502Silhouette;
+use super::g502::panel::{G502Panel, LibraryTab};
 use super::geometry::{
     LabelDistribution, asset_dimensions_for_png, asset_has_button_labels, asset_hotspots_for_png,
     labels_from_hotspots,
@@ -45,12 +46,14 @@ const TWO_SIDED_LABEL_MIN_W: f32 = 700.;
 const CARD_EDGE_INSET: f32 = SIDE_GAP;
 
 const HOTSPOT_DOT: f32 = 12.;
+/// A hotspot that shows the button's printed name.
+const BADGE: f32 = 22.;
 /// Vertical space occupied by the device bar, profile context, and canvas
 /// padding. Normal operation no longer reserves a footer.
 const MODEL_VERTICAL_RESERVE: f32 = 154.;
 
 mod labels;
-use labels::{binding_label_for_control, label_control};
+use labels::{binding_label_for_control, gshift_label, label_control};
 /// Floor for the scaled model height. Below this the evenly-slotted side labels
 /// (≈[`LABEL_H`](super::geometry::LABEL_H) each) start to overlap; the window's minimum height is sized to
 /// keep the viewport above [`MODEL_VERTICAL_RESERVE`] + this.
@@ -79,6 +82,7 @@ struct MouseWorkspaceData<'a> {
     wheel_hold: &'a BTreeSet<ButtonId>,
     editing_app: Option<String>,
     overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    gshift: BTreeMap<ButtonId, Action>,
 }
 
 impl<'a> MouseWorkspaceData<'a> {
@@ -113,6 +117,7 @@ impl<'a> MouseWorkspaceData<'a> {
             wheel_hold: state.wheel_hold_buttons(),
             editing_app: state.editing_app().map(|app| profile_name(state, app)),
             overridden: state.editing_app_overrides(),
+            gshift: state.gshift_bindings(),
         })
     }
 
@@ -134,6 +139,7 @@ impl<'a> MouseWorkspaceData<'a> {
             wheel_hold: &NO_WHEEL_HOLD,
             editing_app: None,
             overridden: None,
+            gshift: BTreeMap::new(),
         }
     }
 }
@@ -159,6 +165,10 @@ pub struct MouseModelView {
     shortcut_recorder: Option<ShortcutRecorder>,
     /// The Record button's area; a recording lasts while focus stays in it.
     shortcut_record_focus: FocusHandle,
+    /// Whether the G502 page edits the G-Shift layer.
+    pub(super) gshift_layer: bool,
+    /// The open page of the G502's action library.
+    pub(super) library_tab: LibraryTab,
     /// The press-force slider while the haptic panel's inspector shows it.
     pub(super) force_sensing: Option<ForceSensingSlider>,
     _state_obs: Subscription,
@@ -235,6 +245,8 @@ impl MouseModelView {
             shortcut_mode: ShortcutMode::Hold,
             shortcut_recorder: None,
             shortcut_record_focus: cx.focus_handle(),
+            gshift_layer: false,
+            library_tab: LibraryTab::default(),
             force_sensing: None,
             _state_obs: state_obs,
         }
@@ -292,9 +304,14 @@ impl MouseModelView {
     }
 
     /// The action picker's state, as the inspector reads it.
-    fn action_picker_context<'a>(&'a self, view: &'a Entity<Self>) -> ActionPickerContext<'a> {
+    fn action_picker_context<'a>(
+        &'a self,
+        view: &'a Entity<Self>,
+        g502: bool,
+    ) -> ActionPickerContext<'a> {
         ActionPickerContext {
-            open: self.action_picker_open,
+            open: g502 || self.action_picker_open,
+            tab: g502.then_some(self.library_tab),
             search: &self.action_search,
             shortcut_input: &self.custom_shortcut_input,
             application_input: &self.custom_application_input,
@@ -312,6 +329,7 @@ impl MouseModelView {
             return;
         }
         self.current_device_key = device_key;
+        self.gshift_layer = false;
         self.hovered = None;
         self.selected = None;
         self.gesture_active_dir = None;
@@ -419,6 +437,10 @@ impl RecordsShortcut for MouseModelView {
 }
 
 impl Render for MouseModelView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the workspace is assembled from one state snapshot"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.localize_action_picker_inputs(window, cx);
         let force_sensing = self.sync_selection(window, cx);
@@ -435,11 +457,15 @@ impl Render for MouseModelView {
             wheel_hold,
             editing_app,
             overridden,
+            gshift,
         } = MouseWorkspaceData::read(cx).unwrap_or_else(MouseWorkspaceData::empty);
 
+        let g502 = device_key.and_then(spy_overlay_for).is_some();
+        let shifted = g502 && self.gshift_layer;
         let gesture_buttons: Vec<ButtonId> = gesture_maps
             .keys()
             .copied()
+            .filter(|_| !shifted)
             .filter(|button| {
                 editing_app.is_none()
                     || !overridden.is_some_and(|overrides| overrides.contains_key(button))
@@ -478,6 +504,7 @@ impl Render for MouseModelView {
             hovered,
             active,
             self.selected,
+            g502,
             &view,
         );
         let canvas = div()
@@ -487,11 +514,16 @@ impl Render for MouseModelView {
             .child(breathing_art)
             .child(leader_canvas)
             .children(labels_outer.iter().enumerate().map(|(idx, label)| {
-                let binding = binding_label_for_control(label.id, bindings, &gesture_buttons);
+                let binding = if shifted {
+                    gshift_label(label.id, &gshift)
+                } else {
+                    binding_label_for_control(label.id, bindings, &gesture_buttons)
+                };
                 label_control(
                     idx,
                     *label,
                     binding,
+                    g502.then(|| super::g502::printed_name(label.id)).flatten(),
                     hovered == Some(label.id) || active == Some(label.id),
                     model,
                     self.selected == Some(label.id),
@@ -511,12 +543,17 @@ impl Render for MouseModelView {
                 wheel_hold,
                 editing_app: editing_app.as_deref(),
                 overridden,
+                g502: g502.then_some(G502Panel {
+                    shifted: self.gshift_layer,
+                    gshift: &gshift,
+                }),
                 press_force: PressForce::of(force_sensing.as_ref(), self.force_sensing.as_ref()),
             },
-            self.action_picker_context(&view),
+            self.action_picker_context(&view, g502),
             cx,
         );
-        workspace_layout(canvas, profile_status, inspector, &self.focus_handle)
+        let rings = g502.then(|| super::g502::stage_rings(cx));
+        workspace_layout(canvas, profile_status, inspector, rings, &self.focus_handle)
     }
 }
 
@@ -524,6 +561,8 @@ fn workspace_layout(
     canvas: impl IntoElement,
     profile_status: Option<gpui::Div>,
     inspector: impl IntoElement,
+    // The G502 page: its rings, and its inspector on the left.
+    rings: Option<impl IntoElement>,
     focus_handle: &FocusHandle,
 ) -> impl IntoElement {
     h_flex()
@@ -531,6 +570,7 @@ fn workspace_layout(
         .min_h_0()
         .w_full()
         .items_stretch()
+        .when(rings.is_some(), gpui::Styled::flex_row_reverse)
         .tab_group()
         .track_focus(focus_handle)
         .child(
@@ -542,6 +582,7 @@ fn workspace_layout(
                 .children(profile_status)
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .w_full()
@@ -550,6 +591,7 @@ fn workspace_layout(
                         .items_center()
                         .justify_center()
                         .p_4()
+                        .children(rings)
                         .child(canvas),
                 ),
         )
@@ -631,12 +673,16 @@ fn scaled_model(
 ) -> (f32, f32, Vec<Hotspot>, Vec<Label>) {
     if let Some(a) = asset {
         let (w, h) = asset_dimensions_for_png(a, target_h, max_w);
-        let mut hotspots = asset_hotspots_for_png(a, w, h);
-        merge_spy_hotspots(
-            &mut hotspots,
-            config_key,
-            (w / MOUSE_MODEL_SIZE.0, h / MOUSE_MODEL_SIZE.1),
-        );
+        // A spy model's depot markers are pixels of another image, so its
+        // targets come from the overlay alone.
+        let hotspots = match config_key.and_then(spy_overlay_for) {
+            Some(overlay) => overlay
+                .photo_hotspots
+                .into_iter()
+                .map(|hotspot| hotspot.scaled(w / MOUSE_MODEL_SIZE.0, h / MOUSE_MODEL_SIZE.1))
+                .collect(),
+            None => asset_hotspots_for_png(a, w, h),
+        };
         let labels = labels_from_hotspots(&hotspots, h, label_distribution);
         (w, h, hotspots, labels)
     } else {
@@ -700,6 +746,12 @@ fn breathing_art(
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
 ) -> impl IntoElement {
     let device_art: AnyElement = match asset {
+        Some(a) if config_key.and_then(spy_overlay_for).is_some() => {
+            img(super::g502::photo(&a.image_path))
+                .w(px(mouse_w))
+                .h(px(mouse_h))
+                .into_any_element()
+        }
         Some(a) => img(a.image_path.clone())
             .w(px(mouse_w))
             .h(px(mouse_h))
@@ -744,6 +796,7 @@ fn hotspots_layer(
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
     selected: Option<MouseControlId>,
+    badges: bool,
     view: &Entity<MouseModelView>,
 ) -> impl IntoElement {
     div()
@@ -756,6 +809,7 @@ fn hotspots_layer(
             hotspot_control(
                 idx,
                 *hotspot,
+                badges.then(|| super::g502::badge(hotspot.id)).flatten(),
                 hovered,
                 active,
                 selected == Some(hotspot.id),
@@ -823,6 +877,7 @@ impl RenderOnce for Silhouette {
 fn hotspot_control(
     idx: usize,
     hotspot: Hotspot,
+    badge: Option<&'static str>,
     hovered: Option<MouseControlId>,
     active: Option<MouseControlId>,
     selected: bool,
@@ -832,6 +887,7 @@ fn hotspot_control(
     let trigger = HotspotTrigger {
         id: ("hotspot-trigger", idx).into(),
         hotspot,
+        badge,
         hovered: hovered == Some(hotspot.id) || active == Some(hotspot.id),
         view,
         selected,
@@ -849,6 +905,8 @@ fn hotspot_control(
 struct HotspotTrigger {
     id: ElementId,
     hotspot: Hotspot,
+    /// The button's printed name, shown in place of a plain dot.
+    badge: Option<&'static str>,
     hovered: bool,
     view: Entity<MouseModelView>,
     selected: bool,
@@ -862,6 +920,7 @@ impl RenderOnce for HotspotTrigger {
         let click_view = view.clone();
         let hotspot = self.hotspot;
         let btn = hotspot.id;
+        let badge = self.badge;
 
         BaseButton::new(self.id)
             .selected(selected)
@@ -877,8 +936,14 @@ impl RenderOnce for HotspotTrigger {
             .h(px(hotspot.h))
             .child(
                 div()
-                    .w(px(HOTSPOT_DOT))
-                    .h(px(HOTSPOT_DOT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(if badge.is_some() { BADGE } else { HOTSPOT_DOT }))
+                    .flex_none()
+                    .text_size(px(10.))
+                    .text_color(gpui::white())
+                    .children(badge)
                     .rounded_full()
                     .border_1()
                     .border_color(if highlighted {

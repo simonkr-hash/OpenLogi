@@ -6,9 +6,10 @@ use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, LongPressBinding, SpyModel, WheelHoldBinding,
 };
 use openlogi_core::bindings::{
-    bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
+    arming_bindings_for, bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
 };
 use openlogi_core::config::{Config, KeyTrigger};
+use openlogi_core::hid::Dpi;
 use tracing::debug;
 
 use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
@@ -187,12 +188,87 @@ impl AppState {
         let Some(model) = SpyModel::for_hidpp_key(record.model_key.as_str()) else {
             return false;
         };
-        let bindings = button_bindings_for(
-            &self.config,
-            Some(record.config_key.as_str()),
-            self.editing_app(),
-        );
+        let bindings =
+            arming_bindings_for(&self.config, record.config_key.as_str(), self.editing_app());
         !model.armed_buttons(&bindings).is_empty()
+    }
+
+    /// What the selected device's buttons do while G-Shift is held, in the
+    /// open profile.
+    #[must_use]
+    pub fn gshift_bindings(&self) -> BTreeMap<ButtonId, Action> {
+        self.current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(|key| self.config.effective_gshift(key, self.editing_app()))
+            .unwrap_or_default()
+    }
+
+    /// Whether the open profile itself, rather than the one it inherits from,
+    /// gives `button` a G-Shift assignment.
+    #[must_use]
+    pub fn owns_gshift_binding(&self, button: ButtonId) -> bool {
+        let Some(device) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .and_then(|key| self.config.devices.get(key))
+        else {
+            return false;
+        };
+        match self.editing_app() {
+            Some(app) => device
+                .per_app_gshift
+                .get(app)
+                .is_some_and(|map| map.contains_key(&button)),
+            None => device.gshift_bindings.contains_key(&button),
+        }
+    }
+
+    /// Set or, with `None`, remove `button`'s G-Shift assignment in the open
+    /// profile.
+    pub fn commit_gshift_binding(
+        &mut self,
+        button: ButtonId,
+        action: Option<Action>,
+    ) -> StateEvents {
+        let events = self.for_current_device(StateEvent::BindingsChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        let app = self.editing_app().map(str::to_string);
+        self.config
+            .edit(|config| config.set_gshift_binding(&key, app.as_deref(), button, action));
+        self.persist_and_reload("G-Shift binding");
+        events
+    }
+
+    /// The DPI saved for the application profile `app` of the selected device.
+    #[must_use]
+    pub fn app_dpi(&self, app: &str) -> Option<Dpi> {
+        let key = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)?;
+        self.config.devices.get(key)?.per_app_dpi.get(app).copied()
+    }
+
+    /// Save or, with `None`, forget the DPI of the application profile `app`.
+    /// The agent applies it the next time that application comes to the front.
+    pub fn commit_app_dpi(&mut self, app: &str, dpi: Option<Dpi>) -> StateEvents {
+        let events = self.for_current_device(StateEvent::DpiChanged);
+        let Some(key) = self
+            .current_record()
+            .and_then(DeviceRecord::persistent_config_key)
+            .map(str::to_string)
+        else {
+            return events;
+        };
+        self.config
+            .edit(|config| config.set_app_dpi(&key, app, dpi));
+        self.persist_and_reload("per-app DPI");
+        events
     }
 
     /// Device-global gesture direction maps for the selected device.

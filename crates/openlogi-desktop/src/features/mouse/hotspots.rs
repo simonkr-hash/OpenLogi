@@ -60,6 +60,18 @@ pub struct Hotspot {
 }
 
 impl Hotspot {
+    /// The same target on a model drawn `x` times as wide and `y` as tall.
+    #[must_use]
+    pub fn scaled(self, x: f32, y: f32) -> Self {
+        Self {
+            id: self.id,
+            x: self.x * x,
+            y: self.y * y,
+            w: self.w * x,
+            h: self.h * y,
+        }
+    }
+
     /// Returns the center point — convenient for leader lines.
     #[inline]
     #[must_use]
@@ -127,8 +139,10 @@ pub fn default_hotspots(thumbwheel: bool) -> Vec<Hotspot> {
 pub struct SpyOverlay {
     /// MX slots this model's extras replace.
     pub omit: &'static [MouseControlId],
-    /// Extra-button targets of this model (see `g502`).
+    /// Extra-button targets of this model (see `g502`), on the drawing.
     pub hotspots: Vec<Hotspot>,
+    /// The same targets on the product photo.
+    pub photo_hotspots: Vec<Hotspot>,
 }
 
 /// Overlay for this HID++ model id, if it has a locked spy map.
@@ -138,6 +152,7 @@ pub fn spy_overlay_for(config_key: &str) -> Option<SpyOverlay> {
     Some(SpyOverlay {
         omit: &super::g502::OMIT,
         hotspots: super::g502::hotspots(),
+        photo_hotspots: super::g502::photo_hotspots(),
     })
 }
 

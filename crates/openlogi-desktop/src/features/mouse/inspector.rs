@@ -15,6 +15,7 @@ use gpui_component::{
 use openlogi_core::binding::{Action, ButtonId, GestureDirection, default_binding};
 
 use super::force_sensing::{PressForce, force_sensing_row};
+use super::g502::panel::{G502_PANEL_W, G502Panel, LibraryTab};
 use super::hotspots::MouseControlId;
 use super::thumbwheel::ThumbwheelPreset;
 use super::view::MouseModelView;
@@ -43,6 +44,8 @@ pub(super) struct BindingInspectorData<'a> {
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    /// The G502 page's extras, on a G502.
+    pub g502: Option<G502Panel<'a>>,
     /// The haptic panel's press-force row, present only while
     /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
     /// says it shows.
@@ -52,6 +55,9 @@ pub(super) struct BindingInspectorData<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct ActionPickerContext<'a> {
     pub open: bool,
+    /// The open page of the action library when it is split into pages, as
+    /// on the G502, where it also never closes.
+    pub tab: Option<LibraryTab>,
     pub search: &'a Entity<InputState>,
     pub shortcut_input: &'a Entity<InputState>,
     pub application_input: &'a Entity<InputState>,
@@ -79,6 +85,8 @@ pub(super) struct InvalidDrafts {
 pub(super) enum ShortcutMode {
     Tap,
     Hold,
+    Toggle,
+    Repeat,
 }
 
 impl ShortcutMode {
@@ -86,6 +94,8 @@ impl ShortcutMode {
         match self {
             Self::Tap => Action::CustomShortcut(combo),
             Self::Hold => Action::HoldShortcut(combo),
+            Self::Toggle => Action::ToggleShortcut(combo),
+            Self::Repeat => Action::RepeatShortcut(combo),
         }
     }
 }
@@ -109,15 +119,32 @@ pub(super) fn binding_inspector(
             picker,
             pal,
         ),
+        Some(MouseControlId::Button(button)) if data.g502.is_some_and(|panel| panel.shifted) => {
+            gshift_inspector(button, &data, picker, pal, cx)
+        }
         Some(MouseControlId::Button(button)) => button_inspector(button, &data, picker, pal, cx),
     };
+    let body = match data.g502 {
+        Some(panel) => v_flex()
+            .gap_4()
+            .child(panel.layer_tabs(data.bindings, picker.view, pal))
+            .child(body),
+        None => body,
+    };
+    let g502 = data.g502.is_some();
 
     v_flex()
-        .w(px(INSPECTOR_W))
+        .w(px(if g502 { G502_PANEL_W } else { INSPECTOR_W }))
         .h_full()
         .min_h_0()
         .flex_shrink_0()
-        .border_l_1()
+        .map(|panel| {
+            if g502 {
+                panel.border_r_1()
+            } else {
+                panel.border_l_1()
+            }
+        })
         .border_color(pal.border)
         .bg(pal.panel)
         .child(
@@ -198,7 +225,7 @@ fn button_inspector(
     v_flex()
         .gap_3()
         .child(inspector_heading(
-            tr!(button.translation_key()),
+            control_title(button, data.g502.is_some()),
             Some(button_status(button, &action, data, overridden)),
             pal,
         ))
@@ -659,6 +686,74 @@ fn thumbwheel_inspector(
         })
 }
 
+/// What `button` is called, led on a G502 by the name printed on it.
+fn control_title(button: ButtonId, g502: bool) -> gpui::SharedString {
+    let name = tr!(button.translation_key());
+    let printed = g502.then(|| super::g502::printed_name(button.into()));
+    match printed.flatten() {
+        Some(printed) => format!("{printed} · {name}").into(),
+        None => name,
+    }
+}
+
+/// One button of the G-Shift layer.
+fn gshift_inspector(
+    button: ButtonId,
+    data: &BindingInspectorData<'_>,
+    picker: ActionPickerContext<'_>,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let action = data.g502.and_then(|panel| panel.gshift.get(&button));
+    let owned = AppState::try_read(cx).is_some_and(|state| state.owns_gshift_binding(button));
+    let on_pick: PickFn = Rc::new(move |action, _window, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_gshift_binding(button, Some(action))
+        });
+    });
+    let current = action.map_or_else(
+        || {
+            selection_card(
+                "inspector-current-action",
+                tr!("actions.current_action"),
+                "action-icons/dot.svg",
+                tr!("actions.unbound"),
+                picker,
+                pal,
+            )
+            .into_any_element()
+        },
+        |action| current_action_card(action, picker, pal).into_any_element(),
+    );
+    v_flex()
+        .gap_3()
+        .child(inspector_heading(
+            control_title(button, true),
+            Some(tr!("actions.gshift")),
+            pal,
+        ))
+        .child(current)
+        .when(owned, |panel| {
+            panel.child(
+                control_button("inspector-gshift-remove")
+                    .w_full()
+                    .icon(IconName::Undo)
+                    .label(tr!("common.remove"))
+                    .on_click(move |_, _, cx| {
+                        AppState::apply(cx, |state| state.commit_gshift_binding(button, None));
+                    }),
+            )
+        })
+        .child(action_library(
+            "inspector-gshift",
+            action,
+            picker,
+            &on_pick,
+            pal,
+            cx,
+        ))
+}
+
 fn inspector_heading(
     title: gpui::SharedString,
     status: Option<gpui::SharedString>,
@@ -712,6 +807,7 @@ fn selection_card(
     let toggle = picker.view.clone();
     let search = picker.search.clone();
     let opening = !picker.open;
+    let pinned = picker.tab.is_some();
     let accessible_label = value.clone();
     BaseButton::new(id)
         .debug_selector(move || id.to_string())
@@ -754,7 +850,7 @@ fn selection_card(
                         )
                         .child(div().min_w_0().truncate().text_body().child(value)),
                 )
-                .child(
+                .children((!pinned).then(|| {
                     svg()
                         .path(if picker.open {
                             "action-icons/chevrons-up.svg"
@@ -763,10 +859,13 @@ fn selection_card(
                         })
                         .size_3()
                         .flex_none()
-                        .text_color(pal.text_muted),
-                ),
+                        .text_color(pal.text_muted)
+                })),
         )
         .on_click(move |_, window, cx| {
+            if pinned {
+                return;
+            }
             if opening {
                 search.update(cx, |search, cx| search.set_value("", window, cx));
             }
@@ -787,7 +886,10 @@ fn action_library(
     on_pick: &PickFn,
     pal: Palette,
     cx: &Context<MouseModelView>,
-) -> impl IntoElement {
+) -> gpui::Div {
+    if let Some(tab) = picker.tab {
+        return g502_library(tab, id_prefix, current, picker, on_pick, pal, cx);
+    }
     let query = picker.search.read(cx).value();
     let rows = action_rows_matching(id_prefix, current, &query, on_pick, pal);
     v_flex()
@@ -844,10 +946,82 @@ fn action_library(
         )
 }
 
+/// [`action_library`] split into pages, each reachable without scrolling past
+/// the others.
+fn g502_library(
+    tab: LibraryTab,
+    id_prefix: &'static str,
+    current: Option<&Action>,
+    picker: ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> gpui::Div {
+    let page = match tab {
+        LibraryTab::Keys => {
+            v_flex().child(custom_shortcut_editor(id_prefix, &picker, on_pick, pal))
+        }
+        LibraryTab::Apps => {
+            let reject = |mark: fn(&mut InvalidDrafts)| -> Rc<dyn Fn(&mut gpui::App)> {
+                let view = picker.view.clone();
+                Rc::new(move |cx| {
+                    view.update(cx, |view, cx| {
+                        mark(&mut view.invalid_drafts);
+                        cx.notify();
+                    });
+                })
+            };
+            v_flex()
+                .gap_3()
+                .child(application_editor(
+                    id_prefix,
+                    picker.application_input,
+                    picker.invalid.application,
+                    reject(|drafts| drafts.application = true),
+                    on_pick,
+                    pal,
+                ))
+                .child(command_editor(
+                    id_prefix,
+                    picker.command_input,
+                    picker.invalid.command,
+                    reject(|drafts| drafts.command = true),
+                    on_pick,
+                    pal,
+                ))
+        }
+        LibraryTab::Commands | LibraryTab::Media => {
+            let query = picker.search.read(cx).value();
+            let list = v_flex().gap_3().when(tab == LibraryTab::Commands, |list| {
+                list.child(control_input(picker.search).cleanable(true))
+            });
+            if tab == LibraryTab::Commands && !query.trim().is_empty() {
+                let rows = action_rows_matching(id_prefix, current, &query, on_pick, pal);
+                list.when(rows.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .text_body()
+                            .text_color(pal.text_muted)
+                            .child(tr!("actions.no_actions_found")),
+                    )
+                })
+                .children(rows)
+            } else {
+                list.child(tab.grid(current, on_pick, pal))
+            }
+        }
+    };
+    v_flex()
+        .gap_3()
+        .child(tab.bar(picker.view, pal))
+        .child(page)
+}
+
 /// A single-field "Custom Shortcut" editor, matching the Action Ring editor's
 /// `shortcut_editor` (`features/action_ring/editor.rs`) so the same custom
 /// action is reachable from the plain per-button picker, not just the ring.
 /// Record fills the field from the next key press; Add commits the field.
+#[expect(clippy::too_many_lines, reason = "one editor laid out top to bottom")]
 fn custom_shortcut_editor(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,
@@ -864,6 +1038,8 @@ fn custom_shortcut_editor(
         let (id, label) = match option {
             ShortcutMode::Tap => ("tap", tr!("actions.shortcut_tap")),
             ShortcutMode::Hold => ("hold", tr!("actions.shortcut_hold")),
+            ShortcutMode::Toggle => ("toggle", tr!("actions.shortcut_toggle")),
+            ShortcutMode::Repeat => ("repeat", tr!("actions.shortcut_repeat")),
         };
         let view = view.clone();
         control_button(format!("{id_prefix}-shortcut-{id}"))
@@ -879,12 +1055,22 @@ fn custom_shortcut_editor(
     };
     let tap_button = mode_button(ShortcutMode::Tap);
     let hold_button = mode_button(ShortcutMode::Hold);
+    let toggle_button = mode_button(ShortcutMode::Toggle);
+    let repeat_button = mode_button(ShortcutMode::Repeat);
     let record_view = view.clone();
     let view = view.clone();
     v_flex()
         .gap_1()
         .child(editor_section(tr!("action_ring.custom_shortcut"), pal))
-        .child(h_flex().gap_2().child(tap_button).child(hold_button))
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(tap_button)
+                .child(hold_button)
+                .child(toggle_button)
+                .child(repeat_button),
+        )
         // The field gets its own full-width row: a translated Record/Add label
         // beside it would squeeze it to a few characters.
         .child(
@@ -1013,6 +1199,7 @@ mod tests {
             wheel_hold,
             editing_app: None,
             overridden: None,
+            g502: None,
             press_force: None,
         }
     }

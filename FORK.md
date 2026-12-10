@@ -18,6 +18,23 @@ dependency (see below), so it is not upstreamable as-is.
   does not offer the wlroots foreign-toplevel protocol. Profile keys are the
   Wayland `app_id` (e.g. `org.mozilla.firefox`), not the X11 `WM_CLASS`.
 
+## The G502 pages
+
+The window starts on a connected G502 X PLUS, which has its own dark layout (theme `G502 Dark`): an icon
+rail, the controls on the left and the product photo on the right. Other
+devices and the home screen keep the theme picked in Settings. Settings live in
+the same `config.toml` as before.
+
+- **Toggle / Repeat** (Keys page of a button): hold a chord until the next
+  press, or tap it every 50 ms while the button is held. A toggled chord is let
+  go when another application comes to the front.
+- **G-Shift**: bind a button to G-Shift; while it is held the others run their
+  assignment from the G-Shift layer (`gshift_bindings`, `per_app_gshift`).
+- **DPI per app** (Pointer page, `per_app_dpi`): applied while that application
+  is in front.
+
+A config that uses one of these three cannot be read by an older build.
+
 ## Install (Arch / CachyOS, systemd)
 
 ```sh

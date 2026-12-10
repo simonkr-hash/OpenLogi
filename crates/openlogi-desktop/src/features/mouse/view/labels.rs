@@ -20,10 +20,16 @@ use super::{LABEL_W, ModelRect, MouseModelView, SIDE_GAP, set_control_hovered};
 
 /// Position a selectable control card at the label's slot in the side gutter.
 /// Selection updates the fixed inspector; labels never own editor overlays.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate fact the caller computes per label"
+)]
 pub(super) fn label_control(
     idx: usize,
     label: Label,
     binding: BindingLabel,
+    // What the mouse itself calls the control.
+    printed: Option<&'static str>,
     highlighted: bool,
     model: ModelRect,
     selected: bool,
@@ -39,6 +45,7 @@ pub(super) fn label_control(
         id: ("label-trigger", idx).into(),
         label,
         binding,
+        printed,
         highlighted,
         selected,
         view,
@@ -99,6 +106,7 @@ struct LabelTrigger {
     id: ElementId,
     label: Label,
     binding: BindingLabel,
+    printed: Option<&'static str>,
     highlighted: bool,
     selected: bool,
     view: Entity<MouseModelView>,
@@ -169,7 +177,11 @@ impl RenderOnce for LabelTrigger {
                 div()
                     .text_caption()
                     .text_color(pal.text_muted)
-                    .child(button_name),
+                    .truncate()
+                    .child(match self.printed {
+                        Some(printed) => format!("{printed} · {button_name}").into(),
+                        None => button_name,
+                    }),
             )
             // Current binding — the value (sm), the same size as the action rows
             // it edits.
@@ -187,6 +199,24 @@ impl RenderOnce for LabelTrigger {
             .on_hover(move |hovered, _window, cx| {
                 set_control_hovered(&view, btn, *hovered, cx);
             })
+    }
+}
+
+/// The label card for one control in the G-Shift layer, where a button without
+/// its own assignment keeps the ordinary one.
+pub(super) fn gshift_label(
+    control: MouseControlId,
+    gshift: &std::collections::BTreeMap<ButtonId, Action>,
+) -> BindingLabel {
+    match control.button().and_then(|button| gshift.get(&button)) {
+        Some(action) => BindingLabel {
+            text: localized_action_label(action),
+            icon: Some(action_icon_path(action)),
+        },
+        None => BindingLabel {
+            text: tr!("actions.unbound"),
+            icon: Some("action-icons/dot.svg"),
+        },
     }
 }
 

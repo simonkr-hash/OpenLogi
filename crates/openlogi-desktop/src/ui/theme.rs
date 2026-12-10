@@ -242,6 +242,10 @@ pub fn palette(cx: &App) -> Palette {
 /// they must be embedded to be selectable).
 const OPENLOGI_THEME_JSON: &str = include_str!("../../themes/openlogi.json");
 
+/// The gaming look of the G502 pages.
+const G502_THEME_JSON: &str = include_str!("../../themes/g502.json");
+const G502_DARK: &str = "G502 Dark";
+
 // Defines `static UPSTREAM_THEME_JSON: &[&str]` from build-time-embedded copies.
 include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
 
@@ -254,7 +258,10 @@ pub const OPENLOGI_DARK: &str = "OpenLogi Dark";
 /// brand theme loads first; the upstream themes follow.
 pub fn register_builtin_themes(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
-    for json in std::iter::once(OPENLOGI_THEME_JSON).chain(UPSTREAM_THEME_JSON.iter().copied()) {
+    for json in [OPENLOGI_THEME_JSON, G502_THEME_JSON]
+        .into_iter()
+        .chain(UPSTREAM_THEME_JSON.iter().copied())
+    {
         if let Err(error) = registry.load_themes_from_str(json) {
             tracing::warn!(%error, "failed to load a bundled theme");
         }
@@ -279,6 +286,23 @@ pub fn apply_ui_scale(window: &mut Window, cx: &App) {
     let scale =
         AppState::try_read(cx).map_or_else(UiScale::default, |state| state.app_settings().ui_scale);
     apply_scale(window, scale);
+}
+
+/// Whether the main window shows a G502 page, which wears [`G502_DARK`]
+/// instead of the theme picked in Settings.
+#[derive(Default)]
+struct G502Look(bool);
+
+impl gpui::Global for G502Look {}
+
+/// Put the G502 look on or take it off. The theme changes after the current
+/// render, since it repaints every window.
+pub(crate) fn set_g502_look(on: bool, cx: &mut App) {
+    if cx.default_global::<G502Look>().0 == on {
+        return;
+    }
+    cx.set_global(G502Look(on));
+    cx.defer(|cx| apply_from_settings(None, cx));
 }
 
 /// Resolve the user's stored appearance preference and apply it to the global
@@ -324,6 +348,8 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
         .as_ref()
         .map_or_else(|| cx.window_appearance(), |w| w.appearance());
 
+    let g502 = cx.try_global::<G502Look>().is_some_and(|look| look.0);
+
     // Pull the chosen configs out of the registry before borrowing the Theme
     // mutably (both live as globals).
     let (light, dark) = {
@@ -334,7 +360,14 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
         };
         (
             pick(light_name.as_deref(), OPENLOGI_LIGHT),
-            pick(dark_name.as_deref(), OPENLOGI_DARK),
+            pick(
+                if g502 {
+                    Some(G502_DARK)
+                } else {
+                    dark_name.as_deref()
+                },
+                OPENLOGI_DARK,
+            ),
         )
     };
     {
@@ -348,6 +381,7 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
     }
 
     let mode = match appearance {
+        _ if g502 => ThemeMode::Dark,
         Appearance::System => ThemeMode::from(os_appearance),
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,

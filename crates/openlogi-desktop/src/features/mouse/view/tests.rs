@@ -353,6 +353,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
 
         binding_inspector(
             BindingInspectorData {
+                g502: None,
                 selected: Some(MouseControlId::Button(ButtonId::MiddleClick)),
                 gesture_direction: Some(GestureDirection::Up),
                 bindings: &bindings,
@@ -365,6 +366,7 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 press_force: None,
             },
             ActionPickerContext {
+                tab: None,
                 open: true,
                 search: &view.action_search,
                 shortcut_input: &view.custom_shortcut_input,
