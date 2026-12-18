@@ -2,7 +2,7 @@
 //!
 //! Extra buttons such as G502 G6–G9 must **not** join [`ButtonId::ALL`]: that
 //! list seeds every MX popover. Each supported model is one [`SpyModel`] row
-//! keyed by [`crate::device::DeviceModelInfo::config_key`] (for the G502 X
+//! keyed by [`crate::device::DeviceModelInfo::model_key`] (for the G502 X
 //! Plus, [`G502_X_PLUS_CONFIG_KEY`]). Schema-5 *settings* keys (`unit:…`)
 //! resolve through [`crate::bindings::spy_model_for_device`].
 //!

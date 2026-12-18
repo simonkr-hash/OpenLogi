@@ -111,7 +111,7 @@ impl KeyboardUsage {
     }
 
     /// The label as the user's keyboard prints it: the character the installed
-    /// [`KeyLayout`] types on this key, upper-cased. Never persisted — the
+    /// [`KeyLayout`](crate::binding::KeyLayout) types on this key, upper-cased. Never persisted — the
     /// stored text is [`Self::label`], which stays the same on every layout.
     #[must_use]
     pub fn display_label(self) -> String {
