@@ -512,15 +512,20 @@ impl CaptureManager for KeyboardManager {
             .await;
     }
 
-    async fn handle_session_event(
+    // The keyboard's session report needs no I/O, so it resolves at once.
+    fn handle_session_event(
         &mut self,
         event: KeyboardSessionEvent,
         device_io_allowed: bool,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
         published: &watch::Receiver<Self::Published>,
-    ) -> bool {
-        self.state
-            .handle_session_event(event, device_io_allowed, receiver_requests, published)
+    ) -> impl Future<Output = bool> {
+        std::future::ready(self.state.handle_session_event(
+            event,
+            device_io_allowed,
+            receiver_requests,
+            published,
+        ))
     }
 
     fn deadline(
