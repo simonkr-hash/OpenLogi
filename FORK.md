@@ -35,6 +35,26 @@ the same `config.toml` as before.
 
 A config that uses one of these three cannot be read by an older build.
 
+## DPI, report rate and lighting stay put
+
+The extra buttons need the mouse in Host mode. Leaving Host mode reloads the
+mouse's onboard profile, which brings back its own DPI (1200 out of the box),
+report rate and lighting. Two things keep the values from `config.toml` in
+place:
+
+- **Switching applications** changes the spied buttons in place (only the
+  `0x8110` mapping is rewritten), so the mouse never leaves Host mode. Before,
+  every switch between apps with different side-button bindings restarted
+  capture and dropped the mouse back to 1200 DPI.
+- **When capture does restart** (agent start, a new device, a change that
+  needs a fresh arm), the agent sees the mouse leave its onboard profile and
+  writes the saved DPI, report rate and lighting again, about three seconds
+  later.
+
+To check the live value:
+`openlogi api dpi --device "slot 1 on receiver <RECEIVER>"` (the id comes from
+`openlogi api devices`).
+
 ## Install (Arch / CachyOS, systemd)
 
 ```sh
@@ -89,6 +109,9 @@ Steam games with their own id (`steam_app_2679100`) keep that class as key.
   `using 'cosmic-toplevel' backend` on COSMIC.
 - A distro package and this build use different protocol versions; do not run
   both. The install script removes the package for that reason.
+- `OPENLOGI_LOG=debug` shows `capture spec followed in place` on an app switch
+  and `device left its onboard profile — re-applying its settings` when a
+  restart needs the settings written again.
 
 ## Known limits
 
