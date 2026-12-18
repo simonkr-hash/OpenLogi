@@ -113,6 +113,13 @@ pub enum CapturedInput {
         /// the wheel's `0x2121` multiplier for a high-resolution one.
         per_notch: NonZeroU8,
     },
+    /// Arming switched the device out of its onboard profile (`0x8100`) into
+    /// Host mode. A one-time session fact rather than user input: the
+    /// firmware's live settings (sensor DPI, report rate, lighting) are now
+    /// whatever its onboard profile held — the previous session's restore
+    /// reloaded that profile — not what the host last wrote, so the agent
+    /// must re-apply its persisted values.
+    LeftOnboardProfile,
 }
 
 /// HID++-divertable standard buttons: the `0x1b04` control ID and the
@@ -231,6 +238,9 @@ pub async fn run_capture_session(
     let armed = arm_controls(&shared, &spec, host.registry).await?;
     if let Some(direction) = armed.thumbwheel_direction() {
         let _ = host.sink.send(direction);
+    }
+    if armed.left_onboard_profile() {
+        let _ = host.sink.send(CapturedInput::LeftOnboardProfile);
     }
     Ok(run_capture(shared, GestureCapture::new(armed), host).await)
 }

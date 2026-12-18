@@ -212,6 +212,14 @@ impl InputDispatcher {
         if self.record_thumbwheel_direction(key, input) {
             return;
         }
+        if input == CapturedInput::LeftOnboardProfile {
+            debug!(
+                key,
+                "device left its onboard profile — re-applying its settings"
+            );
+            self.outputs.reconfigure.request();
+            return;
+        }
         match input {
             CapturedInput::Gesture(button, direction) => {
                 let Some(press) = self.held_presses.get(session, button) else {
@@ -276,6 +284,9 @@ impl InputDispatcher {
             ),
             CapturedInput::ThumbwheelDirection { .. } => {
                 unreachable!("thumb-wheel direction reports return before dispatch")
+            }
+            CapturedInput::LeftOnboardProfile => {
+                unreachable!("onboard-profile reports return before dispatch")
             }
         }
     }

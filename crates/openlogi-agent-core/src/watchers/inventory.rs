@@ -246,9 +246,11 @@ impl WatchState {
 #[derive(Clone)]
 pub struct InventoryRefresh {
     sender: mpsc::Sender<RefreshRequest>,
-    /// Receiver rescans have their own one-slot channel, so a queued settings
-    /// confirmation never crowds one out; a full slot means one is pending.
-    rescan: mpsc::Sender<()>,
+    /// Receiver rescans and device reconfigure requests have their own
+    /// channel, one slot each, so a queued settings confirmation never crowds
+    /// one out; a full channel means both are pending. Each carries the HID++
+    /// lifecycle event it stands in for.
+    rescan: mpsc::Sender<HidppEventSource>,
 }
 
 impl InventoryRefresh {
@@ -256,13 +258,21 @@ impl InventoryRefresh {
     #[cfg(test)]
     pub(crate) fn test_settings_confirmation() -> (Self, impl Future<Output = ()> + Send) {
         let (sender, mut requests) = mpsc::channel(1);
-        let (rescan, _rescans) = mpsc::channel(1);
+        let (rescan, _rescans) = mpsc::channel(RESCAN_SLOTS);
         (Self { sender, rescan }, async move {
             assert!(matches!(
                 requests.recv().await,
                 Some(RefreshRequest::SettingsConfirmation)
             ));
         })
+    }
+
+    /// Observe the rescan channel without a worker thread.
+    #[cfg(test)]
+    pub(crate) fn test_rescans() -> (Self, mpsc::Receiver<HidppEventSource>) {
+        let (sender, _requests) = mpsc::channel(1);
+        let (rescan, rescans) = mpsc::channel(RESCAN_SLOTS);
+        (Self { sender, rescan }, rescans)
     }
 
     /// Request the next delayed confirmation pass for volatile settings.
@@ -275,9 +285,20 @@ impl InventoryRefresh {
     /// announces a new pairing with a connection notification, which already
     /// triggers a scan, but removing one sends none the watcher listens to.
     pub fn request_receiver_rescan(&self) {
-        let _ = self.rescan.try_send(());
+        let _ = self.rescan.try_send(HidppEventSource::ReceiverConnection);
+    }
+
+    /// Re-apply every online device's persisted volatile settings after the
+    /// agent itself made a device drop them, as switching it out of its
+    /// onboard profile does. Handled exactly like the device's own `0x1d4b`
+    /// reconnect broadcast, which asks for the same.
+    pub fn request_device_reconfigure(&self) {
+        let _ = self.rescan.try_send(HidppEventSource::WirelessDeviceStatus);
     }
 }
+
+/// One slot for a receiver rescan and one for a device reconfigure.
+const RESCAN_SLOTS: usize = 2;
 
 /// The watcher's event stream plus its settings-confirmation request handle.
 pub struct InventoryWatcher {
@@ -314,7 +335,7 @@ fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let worker_tx = event_tx.clone();
     let (refresh_tx, refresh_rx) = mpsc::channel(1);
-    let (rescan_tx, rescan_rx) = mpsc::channel(1);
+    let (rescan_tx, rescan_rx) = mpsc::channel(RESCAN_SLOTS);
     let started = openlogi_core::worker::spawn("openlogi-inventory-watcher", move |runtime| {
         runtime.block_on(run_watcher(
             worker_tx, refresh_rx, rescan_rx, registry, hardware,
@@ -340,7 +361,7 @@ fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> 
 async fn run_watcher(
     events: mpsc::UnboundedSender<InventoryEvent>,
     refresh_requests: mpsc::Receiver<RefreshRequest>,
-    rescans: mpsc::Receiver<()>,
+    rescans: mpsc::Receiver<HidppEventSource>,
     registry: Option<ChannelRegistry>,
     hardware: HardwareContext,
 ) {
@@ -458,7 +479,7 @@ async fn forward_backlights(
 struct InventoryWorker {
     events: mpsc::UnboundedSender<InventoryEvent>,
     refresh_requests: mpsc::Receiver<RefreshRequest>,
-    rescans: mpsc::Receiver<()>,
+    rescans: mpsc::Receiver<HidppEventSource>,
     enumerator: openlogi_hid::inventory::Enumerator,
     hardware: HardwareContext,
     state: WatchState,
@@ -663,8 +684,8 @@ impl InventoryWorker {
                         pending().await
                     }
                 } => match rescan {
-                    Some(()) => {
-                        break ReconcileTrigger::HidEvent(HidppEventSource::ReceiverConnection);
+                    Some(source) => {
+                        break ReconcileTrigger::HidEvent(source);
                     }
                     None => self.rescans_open = false,
                 },
@@ -921,5 +942,25 @@ mod tests {
                 .expect("nobody listening ends the forwarding")
                 .expect("the forwarder does not panic");
         }
+    }
+
+    /// A device reconfigure queued behind a receiver rescan is still
+    /// delivered: dropping it would leave a device on its onboard profile's
+    /// settings until the next unrelated reapply.
+    #[test]
+    fn a_reconfigure_is_not_crowded_out_by_a_pending_rescan() {
+        use super::{HidppEventSource, InventoryRefresh};
+
+        let (refresh, mut rescans) = InventoryRefresh::test_rescans();
+        refresh.request_receiver_rescan();
+        refresh.request_device_reconfigure();
+        assert_eq!(
+            rescans.try_recv().ok(),
+            Some(HidppEventSource::ReceiverConnection)
+        );
+        assert_eq!(
+            rescans.try_recv().ok(),
+            Some(HidppEventSource::WirelessDeviceStatus)
+        );
     }
 }

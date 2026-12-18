@@ -46,6 +46,7 @@ use crate::capture_plan::{
     CapturePublication, CaptureTarget, DeviceCapturePlan, DispatchPlan, SharedCapturePlans,
 };
 use crate::hardware::DeviceAccess;
+use crate::orchestrator::DeviceReconfigure;
 use crate::receiver_access::{ReceiverAccess, ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
@@ -57,6 +58,7 @@ pub struct GestureOutputs {
     actions: ActionDispatcher,
     scroll: ScrollInputHandle,
     hook_maps: SharedHookMaps,
+    reconfigure: DeviceReconfigure,
 }
 
 impl GestureOutputs {
@@ -66,11 +68,13 @@ impl GestureOutputs {
         actions: ActionDispatcher,
         scroll: ScrollInputHandle,
         hook_maps: SharedHookMaps,
+        reconfigure: DeviceReconfigure,
     ) -> Self {
         Self {
             actions,
             scroll,
             hook_maps,
+            reconfigure,
         }
     }
 

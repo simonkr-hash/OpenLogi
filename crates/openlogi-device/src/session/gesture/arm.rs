@@ -97,6 +97,14 @@ impl ArmedControls {
         })
     }
 
+    /// Whether arming switched the device from its onboard profile into Host
+    /// mode, replacing its live settings with the profile's.
+    pub(super) fn left_onboard_profile(&self) -> bool {
+        self.spy
+            .as_ref()
+            .is_some_and(ArmedSpy::left_onboard_profile)
+    }
+
     /// The `0x1b04` accessor and every control armed through it, or `None`
     /// when the session armed no `0x1b04` control.
     pub(super) fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

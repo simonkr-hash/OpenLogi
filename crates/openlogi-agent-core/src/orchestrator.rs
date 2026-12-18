@@ -477,6 +477,13 @@ impl SharedHandles {
         write_value(&self.inventory_refresh, Some(refresh), "inventory refresh");
     }
 
+    /// A handle that asks the running inventory watcher to re-apply device
+    /// settings, for the capture sessions that make a device drop them.
+    #[must_use]
+    pub fn device_reconfigure(&self) -> DeviceReconfigure {
+        DeviceReconfigure(Arc::clone(&self.inventory_refresh))
+    }
+
     /// Have the inventory watcher rescan receivers after a pairing-table
     /// change. Nothing is scanning while the agent is unarmed, and arming
     /// starts with a full scan, so there is then nothing to ask.
@@ -2129,6 +2136,34 @@ fn configured_disabled_keys(config: &Config, device_key: &str) -> Option<Disable
 /// Replace the value behind an `RwLock`, logging (not panicking) on poison so a
 /// background thread that panicked while holding the lock can't take the agent
 /// down — it just keeps the stale value until the next successful rebuild.
+/// Asks the inventory watcher started at arming to re-apply every online
+/// device's persisted volatile settings (see
+/// [`InventoryRefresh::request_device_reconfigure`]). Nothing is applied while
+/// the agent is unarmed, and arming applies them anyway, so a request then is
+/// dropped. The default handle never reaches a watcher.
+#[derive(Clone, Default)]
+pub struct DeviceReconfigure(Arc<RwLock<Option<InventoryRefresh>>>);
+
+impl DeviceReconfigure {
+    /// A handle bound to `refresh` directly, for tests without a
+    /// [`SharedHandles`].
+    #[cfg(test)]
+    pub(crate) fn bound_to(refresh: InventoryRefresh) -> Self {
+        Self(Arc::new(RwLock::new(Some(refresh))))
+    }
+
+    /// Request the re-apply.
+    pub fn request(&self) {
+        let Ok(refresh) = self.0.read() else {
+            warn!("inventory refresh handle poisoned — device reconfigure skipped");
+            return;
+        };
+        if let Some(refresh) = refresh.as_ref() {
+            refresh.request_device_reconfigure();
+        }
+    }
+}
+
 fn write_value<T>(lock: &RwLock<T>, value: T, name: &str) {
     match lock.write() {
         Ok(mut guard) => *guard = value,

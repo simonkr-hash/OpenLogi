@@ -244,6 +244,15 @@ impl ArmedSpy {
         Ok(())
     }
 
+    /// Whether a successful [`Self::apply`] switched the device out of its
+    /// onboard profile — it does exactly when the device was found in Onboard
+    /// mode. Firmware settings the host wrote before are gone then: the
+    /// profile's own values were loaded when the device last entered Onboard
+    /// mode, and entering Host mode keeps them.
+    pub(super) fn left_onboard_profile(&self) -> bool {
+        self.original_mode == Some(OnboardProfilesMode::Onboard)
+    }
+
     pub(super) fn feature_index(&self) -> u8 {
         self.filter_index
     }

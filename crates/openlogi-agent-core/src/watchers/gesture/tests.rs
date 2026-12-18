@@ -188,7 +188,12 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             capture_plans,
             receiver_requests: access.subscribe_requests(),
             access: device_access,
-            outputs: GestureOutputs::new(actions.dispatcher(), scroll.input(), Arc::default()),
+            outputs: GestureOutputs::new(
+                actions.dispatcher(),
+                scroll.input(),
+                Arc::default(),
+                DeviceReconfigure::default(),
+            ),
             shutdown,
         }));
 
@@ -852,6 +857,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         actions.dispatcher(),
         scroll.input(),
         Arc::default(),
+        DeviceReconfigure::default(),
     ));
 
     let mut held = plan();
@@ -898,6 +904,59 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     )
     .await;
     assert!(!dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+/// A restarted capture that switches the mouse out of its onboard profile
+/// leaves the profile's DPI live (a G502 X PLUS reverted to 1200 on every
+/// per-app capture restart): the report must ask inventory to re-apply the
+/// persisted settings, not dispatch as input.
+#[tokio::test]
+async fn leaving_the_onboard_profile_requests_a_settings_reapply() {
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+    use crate::watchers::inventory::InventoryRefresh;
+    use openlogi_hid::inventory::events::HidppEventSource;
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let (refresh, mut rescans) = InventoryRefresh::test_rescans();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+        DeviceReconfigure::bound_to(refresh),
+    ));
+
+    let session = live_session_from_plan(7, plan());
+    dispatcher.dispatch(
+        session.id(),
+        session.dispatch(),
+        &session.target().route,
+        CapturedInput::LeftOnboardProfile,
+    );
+
+    assert_eq!(
+        rescans.try_recv().ok(),
+        Some(HidppEventSource::WirelessDeviceStatus),
+        "leaving the onboard profile must reconfigure like a device reconnect"
+    );
 
     scroll.shutdown();
     actions.shutdown();
