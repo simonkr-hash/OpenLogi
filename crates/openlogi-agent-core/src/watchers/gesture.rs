@@ -27,9 +27,10 @@ use std::sync::Arc;
 
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::scroll::ScrollDelta;
+use openlogi_hid::session::gesture::CaptureSpec;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
-    PendingCaptureRestore, run_capture_session,
+    PendingCaptureRestore, run_capture_session_following,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -145,6 +146,8 @@ enum SessionEvent {
 
 struct GestureManagerState {
     slots: HashMap<PhysicalDeviceKey, GestureSlot>,
+    /// The spec each device's latest session follows in place.
+    spec_wanted: HashMap<PhysicalDeviceKey, SpecWanted>,
     input_dispatcher: InputDispatcher,
     lease: std::sync::Weak<SessionReceiverLease>,
 }
@@ -268,11 +271,43 @@ fn same_bindings(a: &DispatchPlan, b: &DispatchPlan) -> bool {
         && *invert_wheel == b.invert_wheel
 }
 
+/// The capture spec a running session follows without a restart.
+type SpecWanted = watch::Sender<CaptureSpec>;
+
+/// Whether a spying session should follow `wanted` in place instead of
+/// restarting: it stays spying, and only its spied buttons or its `0x1b04`
+/// button set change, as per-app bindings do. A restart would leave Host
+/// mode, and the onboard profile reloaded on the way would replace the
+/// host's DPI, report rate and lighting. The session itself restarts when
+/// its firmware cannot follow (see `run_capture_session_following`).
+fn follows_in_place(current: &CaptureTarget, wanted: &CaptureTarget) -> bool {
+    if current == wanted
+        || current.spec.spy_buttons.is_empty()
+        || wanted.spec.spy_buttons.is_empty()
+    {
+        return false;
+    }
+    let mut rest = wanted.clone();
+    rest.spec.spy_buttons.clone_from(&current.spec.spy_buttons);
+    rest.spec
+        .divert_buttons
+        .clone_from(&current.spec.divert_buttons);
+    rest == *current
+}
+
 async fn reconcile_session(
     session: &mut RunningSession,
     wanted: Option<(&CaptureTarget, &DispatchPlan)>,
     dispatcher: &mut InputDispatcher,
+    follow: Option<&SpecWanted>,
 ) {
+    if let (Some((target, _)), Some(follow)) = (wanted, follow)
+        && session.is_active()
+        && follows_in_place(session.target(), target)
+    {
+        follow.send_replace(target.spec.clone());
+        session.follow_target(target);
+    }
     // A swipe that switches desktops moves the pointer onto another window,
     // republishing an otherwise identical plan. Keep the hold so the same
     // press can chain further swipes (#1634).
@@ -309,9 +344,10 @@ async fn reconcile_published_session(
     receiver_requests: &watch::Receiver<ReceiverRequestState>,
     capture_plans: &SharedCapturePlans,
     dispatcher: &mut InputDispatcher,
+    follow: Option<&SpecWanted>,
 ) {
     if receiver_requests.borrow().any() {
-        reconcile_session(session, None, dispatcher).await;
+        reconcile_session(session, None, dispatcher, None).await;
     } else {
         let published = capture_plans.borrow();
         let wanted = published
@@ -319,7 +355,7 @@ async fn reconcile_published_session(
             .iter()
             .find(|plan| plan.target.physical_key == *key)
             .map(|plan| (&plan.target, &plan.dispatch));
-        reconcile_session(session, wanted, dispatcher).await;
+        reconcile_session(session, wanted, dispatcher, follow).await;
     }
 }
 
@@ -401,6 +437,7 @@ impl GestureManagerState {
     fn new(outputs: GestureOutputs) -> Self {
         Self {
             slots: HashMap::new(),
+            spec_wanted: HashMap::new(),
             input_dispatcher: InputDispatcher::new(outputs),
             lease: std::sync::Weak::new(),
         }
@@ -458,7 +495,13 @@ impl GestureManagerState {
                 .iter()
                 .find(|plan| plan.target.physical_key == *key)
                 .map(|plan| (&plan.target, &plan.dispatch));
-            reconcile_session(session, wanted, &mut self.input_dispatcher).await;
+            reconcile_session(
+                session,
+                wanted,
+                &mut self.input_dispatcher,
+                self.spec_wanted.get(key),
+            )
+            .await;
         }
         self.slots.retain(|key, slot| {
             let Some(recovery) = slot.recovery_mut() else {
@@ -508,7 +551,8 @@ impl GestureManagerState {
                 continue;
             };
             let id = HidppSessionId::new(&plan.dispatch.config_key);
-            let session = spawn_session(id, plan.clone(), session_lease, channels);
+            let (session, follow) = spawn_session(id, plan.clone(), session_lease, channels);
+            self.spec_wanted.insert(key.clone(), follow);
             self.slots
                 .insert(key.clone(), GestureSlot::running(session));
         }
@@ -534,6 +578,7 @@ impl GestureManagerState {
                         receiver_requests,
                         capture_plans,
                         &mut self.input_dispatcher,
+                        self.spec_wanted.get(key),
                     )
                     .await;
                 }
@@ -583,6 +628,7 @@ impl GestureManagerState {
                 }
                 if recovery_finished {
                     self.slots.remove(key);
+                    self.spec_wanted.remove(key);
                 }
                 true
             }
@@ -605,7 +651,7 @@ async fn drain_for_shutdown(
         .values_mut()
         .filter_map(GestureSlot::session_mut)
     {
-        reconcile_session(session, None, &mut state.input_dispatcher).await;
+        reconcile_session(session, None, &mut state.input_dispatcher, None).await;
     }
     while state.slots.values().any(|slot| slot.session().is_some()) {
         let Some(event) = event_rx.recv().await else {
@@ -759,10 +805,12 @@ fn spawn_session(
     plan: DeviceCapturePlan,
     lease: Arc<SessionReceiverLease>,
     channels: &SessionChannels,
-) -> RunningSession {
+) -> (RunningSession, SpecWanted) {
     let DeviceCapturePlan {
         target, dispatch, ..
     } = plan;
+    let follow = SpecWanted::new(target.spec.clone());
+    let wanted_spec = follow.subscribe();
     let physical_key = target.physical_key.clone();
     let (stop_tx, stop_rx) = oneshot::channel();
     // Tag this session's inputs with its device key so dispatch resolves them
@@ -786,9 +834,10 @@ fn spawn_session(
     // still reaches the completion report below (`settle_capture_task`).
     let session_task = tokio::spawn(async move {
         let _lease = lease;
-        match run_capture_session(
+        match run_capture_session_following(
             session_route,
             session_spec,
+            wanted_spec,
             CaptureHost {
                 sink: session_tx,
                 shutdown: stop_rx,
@@ -815,7 +864,10 @@ fn spawn_session(
         done_key,
         done_id,
     ));
-    CaptureSession::active(id, target, dispatch, stop_tx)
+    (
+        CaptureSession::active(id, target, dispatch, stop_tx),
+        follow,
+    )
 }
 
 #[cfg(test)]

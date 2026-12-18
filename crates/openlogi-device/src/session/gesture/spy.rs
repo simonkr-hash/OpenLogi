@@ -12,7 +12,7 @@
 //! bit table when the mouse has no `0x1b04` — remaps then suppress those
 //! mapping slots so the OS stops seeing hardware Back/Forward.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hidpp::{
     channel::HidppChannel,
@@ -112,6 +112,31 @@ pub fn suppress_spy_slots(
     out
 }
 
+/// The buttons one spy session reports, shared between the session and its
+/// report handler.
+#[derive(Clone, Default)]
+pub(super) struct SpyButtons(Arc<Mutex<Vec<ButtonId>>>);
+
+impl SpyButtons {
+    fn new(buttons: Vec<ButtonId>) -> Self {
+        Self(Arc::new(Mutex::new(buttons)))
+    }
+
+    /// The set, recovered even if a prior holder panicked — every critical
+    /// section is panic-free, so the data is consistent.
+    pub(super) fn lock(&self) -> MutexGuard<'_, Vec<ButtonId>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self) -> Vec<ButtonId> {
+        self.lock().clone()
+    }
+
+    fn set(&self, buttons: Vec<ButtonId>) {
+        *self.lock() = buttons;
+    }
+}
+
 /// Firmware ownership for a Host-mode spy session.
 pub(super) struct ArmedSpy {
     filter: Arc<MouseButtonFilterFeature>,
@@ -120,7 +145,10 @@ pub(super) struct ArmedSpy {
     profiles_index: Option<u8>,
     original_mapping: Vec<u8>,
     original_mode: Option<OnboardProfilesMode>,
-    buttons: Vec<ButtonId>,
+    /// The buttons spied now. Shared with the session's report handler, which
+    /// reads it on the channel's read thread, so a retarget reaches the next
+    /// report without rebuilding the listener.
+    buttons: SpyButtons,
     bits: &'static [(u8, ButtonId)],
     spy_started: bool,
     released: bool,
@@ -210,7 +238,7 @@ impl ArmedSpy {
             profiles_index,
             original_mapping,
             original_mode,
-            buttons: spec.spy_buttons.clone(),
+            buttons: SpyButtons::new(spec.spy_buttons.clone()),
             bits,
             spy_started: false,
             released: false,
@@ -233,7 +261,8 @@ impl ArmedSpy {
             self.dirty = true;
         }
 
-        let suppressed = suppress_spy_slots(&self.original_mapping, &self.buttons, self.bits);
+        let suppressed =
+            suppress_spy_slots(&self.original_mapping, &self.buttons.lock(), self.bits);
         if suppressed != self.original_mapping {
             self.filter
                 .set_mouse_button_mapping(&suppressed)
@@ -257,8 +286,42 @@ impl ArmedSpy {
         self.filter_index
     }
 
-    pub(super) fn buttons(&self) -> &[ButtonId] {
+    /// The buttons spied now, shared with whoever reads them per report.
+    pub(super) fn buttons(&self) -> &SpyButtons {
         &self.buttons
+    }
+
+    /// Spy `wanted` instead of the current set, without leaving Host mode:
+    /// only the button mapping is rewritten. Leaving Host mode in between, as
+    /// a session restart does, would reload the onboard profile and replace
+    /// the host's DPI, report rate and lighting with the profile's.
+    ///
+    /// During the write the handler reports both sets, so a button that joins
+    /// is not lost while its mapping slot is being cleared; a button that
+    /// leaves is reported until its native function is back.
+    pub(super) async fn retarget(&self, wanted: &[ButtonId]) -> Result<(), CaptureError> {
+        let current = self.buttons.get();
+        if current == wanted {
+            return Ok(());
+        }
+        let mut both = current.clone();
+        both.extend(wanted.iter().filter(|button| !current.contains(button)));
+        self.buttons.set(both);
+        let suppressed = suppress_spy_slots(&self.original_mapping, wanted, self.bits);
+        let written = self
+            .filter
+            .set_mouse_button_mapping(&suppressed)
+            .await
+            .map_err(|error| CaptureError::Hidpp(format!("{error:?}")));
+        // On failure the firmware may hold either mapping; the caller ends the
+        // session, and its restore writes the original one back.
+        self.buttons.set(wanted.to_vec());
+        debug!(
+            from = current.len(),
+            to = wanted.len(),
+            "spy button set changed in place"
+        );
+        written
     }
 
     pub(super) fn bits(&self) -> &'static [(u8, ButtonId)] {
@@ -287,7 +350,8 @@ impl ArmedSpy {
         {
             warn!(?error, "Host mode re-arm after wake failed");
         }
-        let suppressed = suppress_spy_slots(&self.original_mapping, &self.buttons, self.bits);
+        let suppressed =
+            suppress_spy_slots(&self.original_mapping, &self.buttons.lock(), self.bits);
         if let Err(error) = self.filter.set_mouse_button_mapping(&suppressed).await {
             warn!(?error, "spy mapping re-arm after wake failed");
         }

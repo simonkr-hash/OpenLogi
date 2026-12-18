@@ -20,8 +20,17 @@ mod foreign_change;
 mod main_wheel;
 mod restore;
 mod session;
+mod spy_follow;
 mod thumb_wheel;
 mod wheel_hold;
+
+/// A spec no owner ever changes.
+fn fixed_spy() -> (CaptureSpec, tokio::sync::watch::Receiver<CaptureSpec>) {
+    (
+        CaptureSpec::default(),
+        tokio::sync::watch::channel(CaptureSpec::default()).1,
+    )
+}
 
 fn reporting(
     diverted: bool,

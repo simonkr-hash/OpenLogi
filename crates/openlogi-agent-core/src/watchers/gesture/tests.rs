@@ -884,6 +884,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         &mut session,
         Some((&moved.target, &moved.dispatch)),
         &mut dispatcher,
+        None,
     )
     .await;
     assert!(
@@ -901,6 +902,7 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         &mut session,
         Some((&rebound.target, &rebound.dispatch)),
         &mut dispatcher,
+        None,
     )
     .await;
     assert!(!dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
@@ -957,6 +959,123 @@ async fn leaving_the_onboard_profile_requests_a_settings_reapply() {
         Some(HidppEventSource::WirelessDeviceStatus),
         "leaving the onboard profile must reconfigure like a device reconnect"
     );
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+fn spying(buttons: &[ButtonId]) -> DeviceCapturePlan {
+    let mut plan = plan();
+    plan.target.spec.spy_buttons = buttons.to_vec();
+    plan.target.spec.spy_model_key = Some("04099".into());
+    plan
+}
+
+#[test]
+fn a_spying_session_follows_per_app_button_sets_in_place() {
+    let six = spying(&[ButtonId::DpiUp, ButtonId::DpiDown]);
+    let eight = spying(&[
+        ButtonId::DpiUp,
+        ButtonId::DpiDown,
+        ButtonId::Back,
+        ButtonId::Forward,
+    ]);
+    assert!(follows_in_place(&six.target, &eight.target));
+    assert!(follows_in_place(&eight.target, &six.target));
+    assert!(
+        !follows_in_place(&six.target, &six.target),
+        "an unchanged target needs nothing"
+    );
+    assert!(
+        !follows_in_place(&plan().target, &six.target),
+        "starting the spy enters Host mode, which only arming does"
+    );
+    assert!(
+        !follows_in_place(&six.target, &plan().target),
+        "stopping the spy leaves Host mode, which only teardown does"
+    );
+    // Simon's G502: the middle button carries a shortcut on the desktop and
+    // its default in WoW, so the `0x1b04` set changes along with the spy.
+    let mut middle = six.clone();
+    middle.target.spec.divert_buttons = vec![(0x0052, ButtonId::MiddleClick)];
+    assert!(follows_in_place(&middle.target, &eight.target));
+    let mut rearmed = eight.clone();
+    rearmed.target.rearm_generation += 1;
+    assert!(
+        !follows_in_place(&six.target, &rearmed.target),
+        "any other target change still restarts"
+    );
+}
+
+/// Per-app bindings that spy G4/G5 in one app only used to restart capture
+/// on every focus change; each restart's Onboard round trip reloaded the
+/// G502 X PLUS's profile DPI (1200).
+#[tokio::test]
+async fn a_per_app_spy_change_keeps_the_session_and_reaches_it_in_place() {
+    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+
+    let (_signal, device_io) = openlogi_hid::device_io_channel();
+    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let device_access = DeviceAccess {
+        channel: CaptureChannelSlot::default(),
+        registry: openlogi_hid::ChannelRegistry::default(),
+        receiver_access: ReceiverAccess::default(),
+        device_io,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    };
+    let mut actions =
+        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
+            .unwrap();
+    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
+        false,
+        VerticalScrollSensitivity::default(),
+    )))
+    .unwrap();
+    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        Arc::default(),
+        DeviceReconfigure::default(),
+    ));
+
+    let desktop = spying(&[ButtonId::DpiUp, ButtonId::DpiDown]);
+    let mut game = spying(&[
+        ButtonId::DpiUp,
+        ButtonId::DpiDown,
+        ButtonId::Back,
+        ButtonId::Forward,
+    ]);
+    game.dispatch
+        .bindings
+        .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    let spy = SpecWanted::new(desktop.target.spec.clone());
+    let mut followed = spy.subscribe();
+    let mut session = live_session_from_plan(3, desktop.clone());
+
+    reconcile_session(
+        &mut session,
+        Some((&game.target, &game.dispatch)),
+        &mut dispatcher,
+        Some(&spy),
+    )
+    .await;
+    assert!(session.is_active(), "the hardware epoch must survive");
+    assert_eq!(session.target(), &game.target);
+    assert_eq!(session.dispatch(), &game.dispatch);
+    assert!(followed.has_changed().unwrap());
+    assert_eq!(*followed.borrow_and_update(), game.target.spec);
+
+    // Leaving Host mode is still a restart.
+    let native = plan();
+    reconcile_session(
+        &mut session,
+        Some((&native.target, &native.dispatch)),
+        &mut dispatcher,
+        Some(&spy),
+    )
+    .await;
+    assert!(!session.is_active());
+    assert!(!followed.has_changed().unwrap());
 
     scroll.shutdown();
     actions.shutdown();

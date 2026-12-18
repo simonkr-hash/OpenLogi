@@ -206,6 +206,16 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
         &self.target
     }
 
+    /// Adopt `target` as this active epoch's hardware identity, once its
+    /// owner has told the running task to follow it in place. Reconciling
+    /// against `target` then keeps the epoch instead of restarting it.
+    pub(super) fn follow_target(&mut self, target: &Target)
+    where
+        Target: Clone,
+    {
+        self.target.clone_from(target);
+    }
+
     /// Dispatch state owned by this epoch.
     pub(super) fn dispatch(&self) -> &Dispatch {
         &self.dispatch

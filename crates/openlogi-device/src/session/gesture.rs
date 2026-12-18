@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info};
 
 use crate::SharedChannel;
@@ -234,6 +234,29 @@ pub async fn run_capture_session(
     spec: CaptureSpec,
     host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
+    // A sender dropped at once never asks for anything else.
+    let (_, wanted) = watch::channel(spec.clone());
+    run_capture_session_following(route, spec, wanted, host).await
+}
+
+/// [`run_capture_session`], following each new spec in `wanted` in place
+/// where the firmware allows it.
+///
+/// A spying session follows a new spied-button set by rewriting only the
+/// `0x8110` mapping, without leaving Host mode: per-app bindings that spy
+/// different side buttons would otherwise restart the session on every focus
+/// change, and each restart's Onboard round trip reloads the onboard profile
+/// over the host's DPI, report rate and lighting. A changed `0x1b04` button
+/// set is followed only on a device without `0x1b04`, where arming diverted
+/// none of it anyway. Any other change — starting or stopping the spy
+/// included, which enters or leaves Host mode — ends the session through its
+/// normal teardown, for its owner to arm the new spec afresh.
+pub async fn run_capture_session_following(
+    route: DeviceRoute,
+    spec: CaptureSpec,
+    wanted: watch::Receiver<CaptureSpec>,
+    host: CaptureHost<'_>,
+) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
     let shared = host.channel_for(&route)?;
     let armed = arm_controls(&shared, &spec, host.registry).await?;
     if let Some(direction) = armed.thumbwheel_direction() {
@@ -242,7 +265,7 @@ pub async fn run_capture_session(
     if armed.left_onboard_profile() {
         let _ = host.sink.send(CapturedInput::LeftOnboardProfile);
     }
-    Ok(run_capture(shared, GestureCapture::new(armed), host).await)
+    Ok(run_capture(shared, GestureCapture::new(armed, spec, wanted), host).await)
 }
 
 /// Gesture capture as [`run_capture`] drives it: the armed controls, and the
@@ -255,15 +278,39 @@ struct GestureCapture {
     /// The status of the last thumb-wheel report, for [`thumbwheel_input`].
     /// Behind a `Mutex` for the same reason as `accum`.
     thumb_status: Arc<Mutex<RotationStatus>>,
+    /// The spec the firmware is armed for now.
+    applied: CaptureSpec,
+    /// The spec the owner wants. [`ArmedCapture::retarget`] marks a value
+    /// seen when it applies it.
+    wanted: watch::Receiver<CaptureSpec>,
 }
 
 impl GestureCapture {
-    fn new(armed: ArmedControls) -> Self {
+    fn new(
+        armed: ArmedControls,
+        applied: CaptureSpec,
+        wanted: watch::Receiver<CaptureSpec>,
+    ) -> Self {
         Self {
             armed,
             accum: Arc::default(),
             thumb_status: Arc::new(Mutex::new(RotationStatus::Inactive)),
+            applied,
+            wanted,
         }
+    }
+
+    /// Whether the firmware can move from [`Self::applied`] to `wanted` in
+    /// place (see [`run_capture_session_following`]).
+    fn can_follow(&self, wanted: &CaptureSpec) -> bool {
+        let mut rest = wanted.clone();
+        rest.spy_buttons.clone_from(&self.applied.spy_buttons);
+        if self.armed.reprog.is_none() {
+            rest.divert_buttons.clone_from(&self.applied.divert_buttons);
+        }
+        let spy_changes = wanted.spy_buttons != self.applied.spy_buttons;
+        rest == self.applied
+            && (!spy_changes || (self.armed.spy.is_some() && !wanted.spy_buttons.is_empty()))
     }
 }
 
@@ -282,7 +329,10 @@ impl ArmedCapture for GestureCapture {
             wheel_buttons = armed.wheel_button_cids.len(),
             thumbwheel = armed.thumb.is_some(),
             main_wheel = armed.main_wheel.is_some(),
-            spy_buttons = armed.spy.as_ref().map_or(0, |spy| spy.buttons().len()),
+            spy_buttons = armed
+                .spy
+                .as_ref()
+                .map_or(0, |spy| spy.buttons().lock().len()),
             wake_rearm,
             "control capture active"
         );
@@ -326,8 +376,8 @@ impl ArmedCapture for GestureCapture {
         let spy_buttons = armed
             .spy
             .as_ref()
-            .map_or(&[][..], spy::ArmedSpy::buttons)
-            .to_vec();
+            .map(|spy| spy.buttons().clone())
+            .unwrap_or_default();
         let spy_bits = armed.spy.as_ref().map_or(&[][..], spy::ArmedSpy::bits);
         move |msg| {
             if let Some(idx) = reprog_index
@@ -386,7 +436,7 @@ impl ArmedCapture for GestureCapture {
                 accum
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .on_spy_mask(mask, &spy_buttons, spy_bits, &sink);
+                    .on_spy_mask(mask, &spy_buttons.lock(), spy_bits, &sink);
             }
         }
     }
@@ -410,6 +460,34 @@ impl ArmedCapture for GestureCapture {
 
     async fn rearm(&self) {
         self.armed.rearm().await;
+    }
+
+    async fn retarget_requested(&self) {
+        // A clone starts at the version this session last applied, so waiting
+        // on it leaves that version for `retarget` to mark seen.
+        let mut request = self.wanted.clone();
+        if request.changed().await.is_err() {
+            // No owner follows this session; its shutdown request ends it.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn retarget(&mut self) -> Result<(), CaptureError> {
+        let wanted = self.wanted.borrow_and_update().clone();
+        if wanted == self.applied {
+            return Ok(());
+        }
+        if !self.can_follow(&wanted) {
+            return Err(CaptureError::Hidpp(
+                "the new capture spec needs a fresh arm".into(),
+            ));
+        }
+        if let Some(spy) = self.armed.spy.as_ref() {
+            spy.retarget(&wanted.spy_buttons).await?;
+        }
+        debug!("capture spec followed in place");
+        self.applied = wanted;
+        Ok(())
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

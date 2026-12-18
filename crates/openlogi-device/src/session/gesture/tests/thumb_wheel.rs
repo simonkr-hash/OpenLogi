@@ -170,7 +170,10 @@ async fn armed_thumbwheel_capture() -> GestureCapture {
     arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
         .await
         .unwrap();
-    GestureCapture::new(armed)
+    {
+        let (applied, wanted) = fixed_spy();
+        GestureCapture::new(armed, applied, wanted)
+    }
 }
 
 /// A `thumbwheelEvent` from the wheel [`armed_thumbwheel_capture`] arms, with
